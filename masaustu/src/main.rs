@@ -102,7 +102,7 @@ fn main() {
     let _ = std::fs::create_dir_all(folder());
     let lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(folder().join("kilit"));
     let Ok(_lock) = lock else {
-        message("beraber zaten açık.");
+        message(if turkish() { "beraber zaten açık." } else { "Collab Editor is already open." });
         return;
     };
     let exe = std::env::current_exe().ok();
@@ -124,8 +124,27 @@ fn busy(error: &str) -> bool {
     error.contains("0x8007139F")
 }
 
+/// Sayfada seçilen dil; pencere yazıları da ona uyar, seçilmemişse İngilizce.
+fn turkish() -> bool {
+    let chosen = Vault::open(folder().join("kayit")).ok().and_then(|vault| vault.get("collab-editor:language"));
+    chosen.as_deref() == Some("tr")
+}
+
 fn explain(error: &str) -> String {
-    let reason = if wry::webview_version().is_err() {
+    let webview = wry::webview_version().is_ok();
+    if !turkish() {
+        let reason = if !webview {
+            "This program needs Microsoft Edge WebView2. Windows 11 includes it; on Windows 10 install it from \
+             https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+        } else if busy(error) {
+            "The program may already be open, or not fully closed in the background. Close its windows and try again \
+             in a few seconds; if that does not help, restart the computer."
+        } else {
+            "Something unexpected went wrong. Restart the computer and try again."
+        };
+        return format!("The window could not be opened.\n\n{reason}\n\nDetail: {error}");
+    }
+    let reason = if !webview {
         "Bu program Microsoft Edge WebView2 ister. Windows 11'de hazır gelir, Windows 10'da \
          https://go.microsoft.com/fwlink/p/?LinkId=2124703 adresinden kurulabilir."
     } else if busy(error) {

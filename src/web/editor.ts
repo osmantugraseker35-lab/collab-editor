@@ -1,4 +1,3 @@
-const uiEnglish = typeof document !== 'undefined' && document.documentElement.lang === 'en';
 import { defaultKeymap } from '@codemirror/commands';
 import { Annotation, Compartment, EditorState, StateEffect, type Extension, type Range } from '@codemirror/state';
 import {
@@ -12,6 +11,7 @@ import {
   type DecorationSet,
   type ViewUpdate,
 } from '@codemirror/view';
+import { t } from './i18n.ts';
 import type { Anchor, Change, Doc } from '../crdt/doc.ts';
 import { History } from '../crdt/history.ts';
 import { ink } from './dom.ts';
@@ -65,7 +65,7 @@ class Editor {
       EditorView.lineWrapping,
       EditorView.contentAttributes.of({ 'aria-label': options.label, spellcheck: 'false' }),
       drawSelection(),
-      placeholder((uiEnglish ? "Start writing" : 'Yazmaya başla')),
+      placeholder(t('startWriting')),
       keymap.of([
         { key: 'Mod-z', run: undo, preventDefault: true },
         { key: 'Mod-y', run: redo, preventDefault: true },

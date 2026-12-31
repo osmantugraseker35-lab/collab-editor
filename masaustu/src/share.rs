@@ -135,7 +135,7 @@ impl Hub {
 
     /// Davet kodunu döndürür.
     pub fn share(&mut self, room: &str, write: bool) -> Result<String, String> {
-        let failed = |error: &dyn std::fmt::Display| format!("Paylaşım açılamadı: {error}");
+        let failed = |error: &dyn std::fmt::Display| format!("share-failed: {error}");
         if self.certificate.is_empty() {
             let made = rcgen::generate_simple_self_signed(vec!["beraber".to_owned()]).map_err(|error| failed(&error))?;
             self.certificate = made.cert.der().to_vec();
@@ -401,7 +401,7 @@ impl ServerCertVerifier for Pinned {
 
 fn enter(id: &str, code: &str, state: &Mutex<State>, emit: &Emit) -> Result<(), &'static str> {
     let (addresses, fingerprint, token) =
-        parse(code).ok_or("Kod eksik ya da yanlış. Tamamını kopyalayıp yapıştır.")?;
+        parse(code).ok_or("code-invalid")?;
     let mut refused = false;
     let found = addresses.iter().find_map(|address| {
         TcpStream::connect_timeout(&SocketAddr::V4(*address), Duration::from_secs(4))
@@ -410,11 +410,11 @@ fn enter(id: &str, code: &str, state: &Mutex<State>, emit: &Emit) -> Result<(), 
             .map(|tcp| (*address, tcp))
     });
     let (address, tcp) = found.ok_or(if refused {
-        "Paylaşan program kapalı ya da paylaşımı durdurmuş."
+        "host-closed"
     } else {
-        "Paylaşana ulaşılamadı. İki bilgisayar aynı ağda olmalı; güvenlik duvarı da engelliyor olabilir."
+        "unreachable"
     })?;
-    let lost = "Bağlantı kurulamadı. Paylaşan programı kapatmış olabilir.";
+    let lost = "lost";
     let mismatch = Arc::new(AtomicBool::new(false));
     let provider = provider();
     let config_tls = ClientConfig::builder_with_provider(provider.clone())
@@ -429,7 +429,7 @@ fn enter(id: &str, code: &str, state: &Mutex<State>, emit: &Emit) -> Result<(), 
     let shaken = tungstenite::client::client_with_config(format!("wss://{address}/"), stream, Some(config()));
     let (mut socket, _) = shaken.map_err(|_| {
         if mismatch.load(Ordering::Relaxed) {
-            "Karşıdaki bilgisayar kodla uyuşmuyor. Kod yanlış ya da araya biri girmiş."
+            "mismatch"
         } else {
             lost
         }
@@ -437,7 +437,7 @@ fn enter(id: &str, code: &str, state: &Mutex<State>, emit: &Emit) -> Result<(), 
     socket.send(Message::binary(token.to_vec())).map_err(|_| lost)?;
     let hello: Value = match socket.read() {
         Ok(Message::Text(text)) => serde_json::from_str(&text).map_err(|_| lost)?,
-        Ok(Message::Close(_)) => return Err("Bu kod artık geçerli değil. Paylaşandan yenisini iste."),
+        Ok(Message::Close(_)) => return Err("revoked"),
         _ => return Err(lost),
     };
     let (sender, receiver) = channel();
@@ -550,7 +550,7 @@ mod tests {
         let mut other = token;
         other[0] ^= 1;
         guest.join("c3".into(), invitation(&ips, addresses[0].port(), &fingerprint, &other));
-        assert!(next(&at_guest, "fail")["reason"].as_str().unwrap().contains("geçerli değil"));
+        assert_eq!(next(&at_guest, "fail")["reason"], "revoked");
 
         host.stop("oda12345");
         assert_eq!(next(&at_guest, "gone")["reason"], STOPPED);

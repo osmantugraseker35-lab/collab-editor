@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -26,14 +27,17 @@ const TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
 };
 
-const SECURITY = {
+/** `inline`, sayfadaki satır içi betiklerin özetleri. */
+const security = (inline = '') => ({
   'content-security-policy':
-    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; " +
+    `default-src 'none'; script-src 'self'${inline}; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; ` +
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'x-content-type-options': 'nosniff',
   // Belge adresi aynı zamanda anahtardır, başka sitelere sızmasın.
   'referrer-policy': 'no-referrer',
-};
+});
+
+const SECURITY = security();
 
 const PATH = '/esitle/';
 const API = '/api/';
@@ -187,6 +191,12 @@ async function loadPages(folder: string): Promise<Map<string, { type: string; da
   return pages;
 }
 
+function scriptHashes(html: Buffer): string {
+  return [...html.toString().matchAll(/<script>([\s\S]*?)<\/script>/g)]
+    .map(([, body]) => ` 'sha256-${createHash('sha256').update(body.replace(/\r\n?/g, '\n')).digest('base64')}'`)
+    .join('');
+}
+
 function servePage(pages: Map<string, { type: string; data: Buffer }>, request: IncomingMessage, response: ServerResponse): void {
   const url = request.url!.split('?')[0];
   const page = pages.get(url === '/' ? '/index.html' : url);
@@ -197,7 +207,8 @@ function servePage(pages: Map<string, { type: string; data: Buffer }>, request: 
   } else {
     // Derleme çıktısının adında içeriğinin özeti var, değişen dosya yeni ad alır.
     const cache = url.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache';
-    response.writeHead(200, { 'content-type': page.type, 'cache-control': cache, ...SECURITY });
+    const headers = page.type.startsWith('text/html') ? security(scriptHashes(page.data)) : SECURITY;
+    response.writeHead(200, { 'content-type': page.type, 'cache-control': cache, ...headers });
     response.end(request.method === 'HEAD' ? undefined : page.data);
   }
 }

@@ -1,4 +1,4 @@
-const uiEnglish = typeof document !== 'undefined' && document.documentElement.lang === 'en';
+import { lang, t } from './i18n.ts';
 import type { Doc } from '../crdt/doc.ts';
 import { h } from './dom.ts';
 
@@ -82,24 +82,24 @@ export class Versions {
 }
 
 const when = (time: number) =>
-  new Date(time).toLocaleString(uiEnglish ? 'en' : 'tr', { dateStyle: 'medium', timeStyle: 'short', ...(uiEnglish ? {} : { timeZone: 'Europe/Istanbul' }) });
+  new Date(time).toLocaleString(lang === 'tr' ? 'tr' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' });
 
 /** Eski hâlleri gösterir, seçilene dönülmek istenirse `restore` çağrılır. */
 export function openVersions(versions: Versions, restore: ((text: string) => void) | null): void {
   versions.keep();
   const list = versions.list;
-  const preview = h('pre', { tabindex: 0, 'aria-label': (uiEnglish ? "Selected version" : 'Seçilen sürüm') });
+  const preview = h('pre', { tabindex: 0, 'aria-label': t('chosenVersion') });
   const back = h('button', { type: 'button', class: 'primary', onclick: () => {
     dialog.close();
     restore!(list[Number(choice.value)].text);
-  } }, (uiEnglish ? "Restore this version" : 'Bu hâle dön'));
-  const choice = h('select', { size: Math.min(8, Math.max(2, list.length)), 'aria-label': (uiEnglish ? "Versions" : 'Sürümler'), onchange: show }, ...list.map(({ time, text, kept }, i) =>
-    h('option', { value: i }, (uiEnglish ? `${i === 0 ? "Current version" : when(time)}, ${countWords(text)} ${countWords(text) === 1 ? "word" : "words"}${kept ? ", saved manually" : ""}` : `${i === 0 ? 'Şimdiki hâli' : when(time)}, ${countWords(text)} sözcük${kept ? ', elle kaydedildi' : ''}`))));
+  } }, t('restore'));
+  const choice = h('select', { size: Math.min(8, Math.max(2, list.length)), 'aria-label': t('versions'), onchange: show }, ...list.map(({ time, text, kept }, i) =>
+    h('option', { value: i }, `${i === 0 ? t('thisVersion') : when(time)}, ${countWords(text) === 1 ? t('oneWord') : t('words', { n: countWords(text) })}${kept ? t('savedByHand') : ''}`)));
   const dialog = h('dialog', { onclose: () => dialog.remove() },
-    h('h2', {}, (uiEnglish ? "History" : 'Geçmiş')),
+    h('h2', {}, t('history')),
     list.length > 0
-      ? h('p', {}, (uiEnglish ? "Select a version to preview it below. Press Ctrl+Z to undo a restore." : 'Birini seç, altta görünür. Döndükten sonra Ctrl+Z ile vazgeçebilirsin.'))
-      : h('p', {}, (uiEnglish ? "This document is empty. Previous versions will appear here as you type." : 'Belge boş. Yazdıkça eski hâlleri burada birikir.')),
+      ? h('p', {}, t('pickVersion'))
+      : h('p', {}, t('noVersions')),
     list.length > 0 && choice,
     list.length > 0 && preview,
     h('div', { class: 'actions' },
@@ -107,8 +107,8 @@ export function openVersions(versions: Versions, restore: ((text: string) => voi
       list.length > 1 && h('button', { type: 'button', onclick: () => {
         versions.clear();
         dialog.close();
-      } }, (uiEnglish ? "Clear history" : 'Geçmişi sil')),
-      h('button', { type: 'button', onclick: () => dialog.close() }, (uiEnglish ? "Close" : 'Kapat'))),
+      } }, t('clearHistory')),
+      h('button', { type: 'button', onclick: () => dialog.close() }, t('close'))),
   );
   function show(): void {
     preview.textContent = list[Number(choice.value)].text;

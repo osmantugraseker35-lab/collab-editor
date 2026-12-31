@@ -1,18 +1,115 @@
-# beraber
+# beraber (Collab Editor)
 
-[![Test ve yayın](https://github.com/osmantugraseker35-lab/collab-editor/actions/workflows/ci.yml/badge.svg)](https://github.com/osmantugraseker35-lab/collab-editor/actions/workflows/ci.yml)
+[![Tests and deploy](https://github.com/osmantugraseker35-lab/collab-editor/actions/workflows/ci.yml/badge.svg)](https://github.com/osmantugraseker35-lab/collab-editor/actions/workflows/ci.yml)
+
+A plain-text editor where several people write the same text at once. You keep writing when the connection drops; when it returns, everyone's changes are merged and all copies reach the same text.
+
+The merging is done by a CRDT written from scratch in this repository, not by a library.
+
+**[Try it in the browser](https://osmantugraseker35-lab.github.io/collab-editor/)**. In the three-person demo you can cut each connection and watch the result.
+
+![Network experiment with three copies](docs/deney.jpg)
+
+*[Türkçesi aşağıda.](#türkçe)*
+
+## Download (Windows)
+
+**[collab-editor.exe](https://github.com/osmantugraseker35-lab/collab-editor/releases/latest/download/collab-editor.exe)**: download and double-click. No installer, account or server setup, and it works without internet. Documents are stored under `%LOCALAPPDATA%\osmantugraseker35-lab\beraber`, encrypted with a key tied to your Windows user (DPAPI).
+
+To write together, press "Share" in a document, choose whether the other person may write or only read, and give them the code. They press "Join" in their own collab-editor.exe and paste it.
+
+- Only computers on the same network (same router or Wi-Fi) can join. It does not work over the internet.
+- No port is opened until you press "Share". Windows Firewall may then ask; allow it for the network you are on.
+- Traffic is encrypted with TLS. The guest accepts only the certificate whose fingerprint is in the code. Anyone with the code can join, so mind whom you give it to.
+- "Stop sharing" disconnects everyone and the old code stops working. Sharing survives a restart; if the computer's network address changed you need a new code.
+- While the host is closed the guest can keep writing; the changes merge on reconnect.
+
+The exe is unsigned, so Windows may warn on first start ("More info" > "Run anyway"). It needs WebView2, which Windows 11 includes. On start it checks GitHub once for an update.
+
+If you use 2.2.0, download the new exe once by hand: that version does not know the new file name and cannot update itself. Your documents stay where they are.
+
+The program and the page open in English; the "Türkçe" button next to the theme button switches, and the choice is remembered. Adding `?lang=tr` to the link also works.
+
+## Running the server
+
+Node 24 or newer.
+
+```sh
+npm ci
+npm run build
+npm start
+```
+
+This serves `http://127.0.0.1:8080`. "New document" makes a random address. "History" shows the earlier states gathered in that browser; going back to one is an edit you can undo.
+
+| Option | Environment variable | Default | |
+| --- | --- | --- | --- |
+| `--port` | `PORT` | `8080` | |
+| `--host` | `HOST` | `127.0.0.1` | |
+| `--veri` | `VERI` | `veri` | folder for documents and accounts |
+| `--surec` | `SUREC` | `1` | number of processes on the same port |
+| `--sinir` | `SINIR` | none | size limit of one document in MB |
+| `--kayit` | `KAYIT` | `acik` | `kapali` disables sign-up from the page |
+| `--misafir` | `MISAFIR` | `acik` | `kapali` disables new documents without an account |
+| `--vekil` | `VEKIL=1` | off | trust `X-Forwarded-For` and `X-Forwarded-Proto` from a reverse proxy |
+
+The live page above has no server or accounts: the demo runs inside the page, and documents sync only between tabs of one browser.
+
+## Accounts and permissions
+
+A document made with an account is open only to its owner, who can add other accounts as readers or writers, or let anyone with the link read or write. A document made without an account is open to anyone with the link. Permission changes apply to open connections at once.
+
+Passwords are stored with scrypt, and repeated wrong sign-ins are refused for a while. There is no password reset on the page; the administrator does it:
+
+```sh
+npm run kullanici -- liste
+npm run kullanici -- ekle <name>
+npm run kullanici -- parola <name>
+npm run kullanici -- sil <name>
+```
+
+`ekle` (add) and `parola` (reset) print a temporary password. `sil` (delete) asks for `--evet` if the account owns documents, and deletes them too. These commands print Turkish.
+
+## Storage and limits
+
+- Text, titles and names are written to SQLite encrypted with AES-256-GCM. The key comes from `BERABER_DB_KEY`, or from the `anahtar` file in the data folder. Without it nothing can be read, so back it up. Whoever copies the whole folder can read it unless you use the variable. An old database is encrypted on first start.
+- The server does not keep deleted text, only its length; it leaves the database within a minute.
+- "Saved" appears after the update reached the disk with `fsync`.
+- `--surec N` runs several processes on one port over the same data folder, on one machine.
+- There is no default size limit. With 20 MB of text in Firefox a document opens in 1.3 to 1.8 s. On a public server set `--sinir`.
+- The server does not do TLS. To expose it, put a reverse proxy in front and pass `--vekil`.
+- Plain text only. Deleted text can remain in backups and in other people's browsers. Author colours are not signed.
+
+## How it works
+
+Every character has an identity that never changes (author and sequence number) and remembers its neighbours at the time it was typed. Concurrent insertions are ordered by a YATA variant that gives the same result as [Fugue](https://arxiv.org/abs/2305.00583), so two sentences never interleave. Deleted characters stay as invisible markers. Runs of text live in a counted B-tree. Copies exchange version vectors and send what is missing; lost, repeated or reordered updates are fine. Undo touches only your own writing.
+
+Code: [src/crdt](src/crdt) merging, [src/sync](src/sync) network-independent sync, [src/server](src/server) server, [src/web](src/web) interface (the text box is [CodeMirror 6](https://codemirror.net/)).
+
+## Tests and measurements
+
+`npm test` fuzzes convergence against a naive character-by-character reference, kills the server mid-write with one and three processes and checks every acknowledged edit is on disk, and feeds it corrupted updates.
+
+200,000 edits, 156,065 characters, i5-11400F, Node 26, against [Yjs](https://github.com/yjs/yjs) 13.6.33 (`npm run bench`; synthetic edits, plain text only):
+
+| | beraber | Yjs |
+| --- | ---: | ---: |
+| Writing | 150 ms | 619 ms |
+| Applying updates one by one | 299 ms | 680 ms |
+| Opening from storage | 44 ms | 33 ms |
+| Stored size | 472 KB | 778 KB |
+
+---
+
+## Türkçe
 
 Birkaç kişinin aynı metni aynı anda yazabildiği düzenleyici. Bağlantı kopunca yazmaya devam edilir; geri gelince herkesin yazdığı birleşir ve bütün kopyalar aynı metne varır.
 
 Birleştirmeyi yapan CRDT hazır kütüphane değil, bu depoda sıfırdan yazıldı.
 
-**[Tarayıcıda dene](https://osmantugraseker35-lab.github.io/collab-editor/)**. Üç kişilik deneyde bağlantıları tek tek kesip sonucu izleyebilirsin.
+**[Tarayıcıda dene](https://osmantugraseker35-lab.github.io/collab-editor/?lang=tr)**. Üç kişilik deneyde bağlantıları tek tek kesip sonucu izleyebilirsin.
 
-![Üç kopyalı ağ deneyi](docs/deney.jpg)
-
-*[English summary below.](#english)*
-
-## İndir (Windows)
+### İndir (Windows)
 
 **[collab-editor.exe](https://github.com/osmantugraseker35-lab/collab-editor/releases/latest/download/collab-editor.exe)**: indirip çift tıkla. Kurulum, hesap ve sunucu ayarı yok, internetsiz çalışır. Belgeler `%LOCALAPPDATA%\osmantugraseker35-lab\beraber` altında, Windows kullanıcına bağlı şifreyle (DPAPI) durur.
 
@@ -26,7 +123,11 @@ Birlikte yazmak için belgede "Paylaş"a bas, katılanın yazacağını ya da ya
 
 Exe imzasız olduğu için Windows ilk açılışta "bilgisayarınızı korudu" uyarısı gösterebilir ("Ek bilgi" > "Yine de çalıştır"). WebView2 gerekir, Windows 11'de hazır gelir. Açılışta güncelleme için GitHub'a bir kez bakar.
 
-## Çalıştırma
+2.2.0'ı kullanıyorsan yeni exe'yi bir kez elle indir: o sürüm yeni dosya adını tanımadığı için kendini güncelleyemez. Belgelerin yerinde kalır.
+
+Program ve sayfa İngilizce açılır; tema düğmesinin yanındaki "Türkçe" düğmesiyle değişir, seçim hatırlanır. Bağlantıya `?lang=tr` eklemek de olur.
+
+### Çalıştırma
 
 Node 24 ya da üstü gerekir.
 
@@ -51,7 +152,7 @@ npm start
 
 Yukarıdaki canlı sayfada sunucu ve hesap yok: üç kişilik deney sayfanın içinde çalışır, belgeler de yalnızca aynı tarayıcının sekmeleri arasında eşitlenir.
 
-## Hesaplar ve yetkiler
+### Hesaplar ve yetkiler
 
 Hesapla açılan belge yalnızca sahibine açıktır. Sahibi "Paylaş" penceresinden başka hesapları okur ya da yazar olarak ekler, istersen bağlantıyı bilen herkese okuma ya da yazma izni verir. Hesapsız açılan belge bağlantıyı bilen herkese açıktır. Yetki değişince açık bağlantılar da hemen buna uyar.
 
@@ -66,29 +167,29 @@ npm run kullanici -- sil <ad>
 
 `ekle` ve `parola` geçici bir parola yazar. `sil`, hesabın belgesi varsa `--evet` ister ve belgeleri de siler. Sunucu başka klasör kullanıyorsa komuta da `--veri` ver. Sunucu çalışırken kullanılabilirler.
 
-## Birden çok süreç
+### Birden çok süreç
 
 `npm start -- --surec 4` aynı portta dört süreç çalıştırır, ölenin yerine yenisini açar. Aynı `--veri` klasörünü ayrı ayrı başlatılan sunucular da paylaşabilir. Süreçler güncellemeleri ve imleçleri bu klasördeki SQLite dosyaları üzerinden birbirine iletir.
 
-## Silinen metin
+### Silinen metin
 
 Sunucu silinen metni tutmaz, yalnızca uzunluğunu bilir. Yazılıp sonra silinen metin en geç bir dakikada belgenin kaydından ve veritabanı dosyalarından çıkar.
 
-## Diskte şifreleme
+### Diskte şifreleme
 
 Sunucu belge metnini, başlıkları, hesap ve imleç adlarını SQLite'a AES-256-GCM ile şifreli yazar. Anahtar `BERABER_DB_KEY` ortam değişkeninden, o yoksa veri klasöründeki `anahtar` dosyasından gelir. Anahtar kaybolursa kayıtlar açılamaz, yedeğe onu da al. Dosyadaki anahtar verinin yanında durduğu için klasörün tamamını ele geçiren okur; bunu istemiyorsan `BERABER_DB_KEY` kullan. Eski veritabanı ilk açılışta şifrelenir.
 
-## Boyut sınırı
+### Boyut sınırı
 
 Belge boyutunun varsayılan sınırı yok, pratikte bellek ve disk belirler. Büyük belge ağda ve veritabanında parça parça taşınır. Firefox'ta 20 MB metinle ölçülen: belge 1,3 ile 1,8 saniyede açılır, yazılan harf 17 ms içinde ekrana gelir. Daha büyüğü tarayıcıda denenmedi.
 
 Herkese açık sunucuda `--sinir` ver, yoksa yazma izni olan biri sunucunun belleğini doldurabilir. Sınıra gelen belge okunur ve kısaltılabilir; kısaldıktan sonra yazmaya devam edilir.
 
-## 1.0'dan geçiş
+### 1.0'dan geçiş
 
 `veri` klasöründeki `.log` dosyaları ilk açılışta veritabanına taşınır ve silinir. Bu belgeler sahipsiz gelir, bağlantıyı bilen yazar. Geçmeden önce klasörün bir kopyasını al.
 
-## Nasıl çalışıyor
+### Nasıl çalışıyor
 
 **Sıra.** Her karakterin değişmeyen bir kimliği var: yazar ve sıra numarası. Eklenen karakter, yazıldığı anda solunda ve sağında kimin durduğunu taşır. Aynı yere aynı anda yazılanların sırasını YATA'nın [Fugue](https://arxiv.org/abs/2305.00583) ile aynı sonucu veren hâli belirler; iki kişinin cümlesi, sondan başa yazılmış olsa bile iç içe geçmez.
 
@@ -104,7 +205,7 @@ Herkese açık sunucuda `--sinir` ver, yoksa yazma izni olan biri sunucunun bell
 
 Kod haritası: [src/crdt](src/crdt) birleştirme ve biçim, [src/sync](src/sync) ağdan bağımsız eşitleme, [src/server](src/server) sunucu, [src/web](src/web) arayüz. Arayüzdeki metin kutusu [CodeMirror 6](https://codemirror.net/).
 
-## Testler
+### Testler
 
 ```sh
 npm test
@@ -114,7 +215,7 @@ npm test
 - **Sunucu:** Sunucu, bir ve üç süreçle, yazarken sekiz kez zorla öldürülür. "Kaydedildi" denmiş her işlem diskte bulunmalı. Hesaplar, yetkiler, silme, boyut sınırı ve aynı klasörü paylaşan süreçler de burada denenir.
 - **Bozuk veri:** Rastgele bozulmuş 3.000 güncelleme ya reddedilir ya da belgeyi tutarlı bırakır.
 
-## Ölçüm
+### Ölçüm
 
 200.000 düzenleme, 156.065 karakterlik sonuç. i5-11400F, Node 26, [Yjs](https://github.com/yjs/yjs) 13.6.33 ile aynı düzenlemeler:
 
@@ -127,7 +228,7 @@ npm test
 
 Düzenlemeler gerçek bir yazım kaydı değil, ona benzetilerek üretildi. Yjs düz metinden fazlasını destekler (biçimli metin, dizi, harita), karşılaştırma yalnızca düz metin içindir. `npm run bench` ile tekrarlanabilir.
 
-## Sınırlar
+### Sınırlar
 
 - Yalnızca düz metin.
 - Süreçler aynı makinede olmalı, veri klasörü ağ diskinde olamaz. Makine giderse hepsi gider, yedek almak sana kalır.
@@ -135,14 +236,6 @@ Düzenlemeler gerçek bir yazım kaydı değil, ona benzetilerek üretildi. Yjs 
 - Silinen metin yedeklerde, başkalarının açık tarayıcılarında ve tarayıcıdaki geçmişte kalabilir.
 - Yazar renkleri imzalı değildir, kimin yazdığı bilgisine güvenme.
 
-## English
-
-A collaborative plain-text editor that keeps working offline, built on a text CRDT written from scratch in TypeScript (YATA ordering equivalent to FugueMax, run-length spans in a counted B-tree, version-vector sync, per-user undo). It ships with a small WebSocket server with accounts and per-document permissions, SQLite storage that acknowledges edits only after `fsync`, multiple processes sharing one folder (`--surec N`), and purging of deleted text within a minute. There is also a [live demo](https://osmantugraseker35-lab.github.io/collab-editor/) where you can cut each replica's connection and watch them converge.
-
-**Windows app:** [collab-editor.exe](https://github.com/osmantugraseker35-lab/collab-editor/releases/latest/download/collab-editor.exe) works offline and keeps documents encrypted with DPAPI. "Paylaş" (share) gives a read-only or read-write invitation code that another collab-editor.exe on the same local network can join over TLS with a pinned certificate; it does not work over the internet. Stopping the share disconnects everyone and invalidates the code. The exe is unsigned. The server encrypts text, titles and names at rest with AES-256-GCM.
-
-Convergence is fuzz-tested against a naive character-by-character reference with reordered, duplicated and lost updates. A separate test kills the server, with one and three processes, mid-write and checks that every acknowledged edit is on disk.
-
-## Lisans
+## License / Lisans
 
 [MIT](LICENSE)

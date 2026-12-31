@@ -1,4 +1,3 @@
-const uiEnglish = typeof document !== 'undefined' && document.documentElement.lang === 'en';
 /**
  * Masaüstü uygulaması (beraber.exe). Sayfa aynı sayfadır; kabuk `window.__beraber`'i koymuşsa kayıtlar
  * şifreli dosyalara gider ve "Paylaş" aynı ağdaki başka bir beraber.exe'ye açılır. Paylaşılan belgenin
@@ -9,6 +8,7 @@ import { encodeMessage, split } from '../sync/protocol.ts';
 import { Link, type LinkEvents } from '../sync/link.ts';
 import { Room, type Connection } from '../sync/room.ts';
 import { h } from './dom.ts';
+import { t, type Key } from './i18n.ts';
 import { FakeNetwork, type FakeCable } from './network.ts';
 import { LocalCopy } from './storage.ts';
 
@@ -145,7 +145,7 @@ async function handle(event: Event_): Promise<void> {
       waiting.get(event.id)?.(event);
       break;
     case 'unsaved':
-      alert((uiEnglish ? `Could not save to disk. ${event.reason}` : `Kayıt diske yazılamadı: ${event.reason}`));
+      alert(t('diskFailed', { reason: event.reason }));
   }
 }
 
@@ -185,11 +185,11 @@ export async function wireFor(room: string, doc: Doc, events: Events): Promise<W
       link: cable.link,
       enter: () => cable.connect(),
       leave: () => cable.disconnect(),
-      describe: () => (uiEnglish ? "Sharing · Saved on this computer" : 'Paylaşılıyor, bu bilgisayarda kayıtlı'),
+      describe: () => t('sharingSaved'),
     };
   }
   const link = new Link(doc, () => {}, events);
-  return { link, enter: () => {}, leave: () => {}, describe: () => (uiEnglish ? "Saved on this computer" : 'Bu bilgisayarda kayıtlı') };
+  return { link, enter: () => {}, leave: () => {}, describe: () => t('savedHere') };
 }
 
 function guestWire(code: string, doc: Doc, events: Events, reader: boolean): Wire {
@@ -216,7 +216,7 @@ function guestWire(code: string, doc: Doc, events: Events, reader: boolean): Wir
         open = false;
         link.close();
         const stopped = event.reason === STOPPED;
-        events.connection(stopped ? (uiEnglish ? "The host stopped sharing" : 'Paylaşan paylaşımı durdurdu') : event.reason, 0);
+        events.connection(stopped ? t('stopped') : shellError(event.reason), 0);
         if (!stopped) timer = setTimeout(enter, RETRY_MS);
       }
     });
@@ -236,8 +236,8 @@ function guestWire(code: string, doc: Doc, events: Events, reader: boolean): Wir
       link.close();
     },
     describe(trouble) {
-      if (open) return !link.writable ? (uiEnglish ? "View only" : 'Yalnızca okuyabilirsin') : link.saved ? (uiEnglish ? "Received by host" : 'Paylaşana ulaştı') : (uiEnglish ? "Sending" : 'Gönderiliyor');
-      return trouble ? (uiEnglish ? `${trouble} Your changes are saved on this computer.` : `${trouble} Yazdıkların bu bilgisayarda duruyor.`) : (uiEnglish ? "Connecting" : 'Bağlanıyor');
+      if (open) return !link.writable ? t('readOnly') : link.saved ? t('reached') : t('sending');
+      return trouble ? t('keptHere', { trouble }) : t('connecting');
     },
   };
 }
@@ -251,51 +251,59 @@ function dialog(title: string, ...content: Node[]): HTMLDialogElement {
   return box;
 }
 
-const NETWORK = (uiEnglish ? "Only computers on the same local network can join. Sharing over the internet is unavailable." : 'Yalnızca aynı ağdaki (aynı modem ya da Wi-Fi) bilgisayarlar katılabilir, internet üzerinden çalışmaz.');
+/** Kabuk hatayı kod olarak yollar, ayrıntısı varsa iki noktadan sonradır. */
+function shellError(reason: string): string {
+  const [code, ...rest] = reason.split(': ');
+  const keys: Record<string, Key> = {
+    'code-invalid': 'codeInvalid', 'host-closed': 'hostClosed', unreachable: 'unreachable', lost: 'lost',
+    mismatch: 'mismatch', revoked: 'revoked', 'share-failed': 'shareFailed',
+  };
+  return keys[code] ? t(keys[code], { reason: rest.join(': ') }) : reason;
+}
 
 /** `changed` paylaşım açılınca ya da kapanınca çağrılır, sayfa bağlantısını yeniden kursun. */
 export function openShare(room: string, changed: () => void): void {
   if (invitation(room)) {
-    const box = dialog((uiEnglish ? "Share" : 'Paylaş'),
-      h('p', {}, (uiEnglish ? "You joined with a code. Only the host can invite others." : 'Bu belge sana bir kodla paylaşıldı. Başkalarını paylaşan ekleyebilir.')),
+    const box = dialog(t('share'),
+      h('p', {}, t('sharedToYou')),
       h('div', { class: 'actions' },
-        h('button', { type: 'button', onclick: () => { localStorage.removeItem(INVITE + room); localStorage.removeItem(READER + room); box.close(); changed(); } }, (uiEnglish ? "Leave session" : 'Paylaşımdan ayrıl')),
-        h('button', { type: 'button', onclick: () => box.close() }, (uiEnglish ? "Close" : 'Kapat'))));
+        h('button', { type: 'button', onclick: () => { localStorage.removeItem(INVITE + room); localStorage.removeItem(READER + room); box.close(); changed(); } }, t('leaveShare')),
+        h('button', { type: 'button', onclick: () => box.close() }, t('close'))));
     return;
   }
-  const mode = h('select', { 'aria-label': (uiEnglish ? "Participant permissions" : 'Katılan ne yapabilir') }, h('option', { value: 'write' }, (uiEnglish ? "Can edit" : 'yazabilir')), h('option', { value: 'read' }, (uiEnglish ? "Can view" : 'yalnız okur')));
-  const code = h('input', { readonly: true, 'aria-label': (uiEnglish ? "Invitation code" : 'Davet kodu'), onclick: () => code.select() });
+  const mode = h('select', { 'aria-label': t('guestCan') }, h('option', { value: 'write' }, t('canWrite')), h('option', { value: 'read' }, t('canRead')));
+  const code = h('input', { readonly: true, 'aria-label': t('inviteCode'), onclick: () => code.select() });
   const problem = h('p', { class: 'problem', role: 'alert' });
   const result = h('div', { hidden: true },
-    h('p', { class: 'row' }, code, h('button', { type: 'button', onclick: () => void navigator.clipboard.writeText(code.value) }, (uiEnglish ? "Copy" : 'Kopyala'))),
-    h('p', {}, (uiEnglish ? "Select Join in collab-editor.exe and paste this code. Anyone with the code can join." : 'Öteki kişi collab-editor.exe\'de "Katıl"a basıp bu kodu yapıştırır. Kodu kime verirsen o girer.')));
+    h('p', { class: 'row' }, code, h('button', { type: 'button', onclick: () => void navigator.clipboard.writeText(code.value) }, t('copy'))),
+    h('p', {}, t('codeHint')));
   const stop = h('button', { type: 'button', class: 'danger', hidden: !shares.has(room), onclick: () => {
     post({ t: 'stop', room });
     void shares.get(room)?.then(({ own }) => own.disconnect());
     shares.delete(room);
     box.close();
     changed();
-  } }, (uiEnglish ? "Stop sharing" : 'Paylaşmayı durdur'));
+  } }, t('stopSharing'));
   const share = h('button', { type: 'button', class: 'primary', onclick: async () => {
     const fresh = !shares.has(room);
     await session(room);
     sharing.set(room, (event) => {
-      problem.textContent = event.reason ?? '';
+      problem.textContent = shellError(event.reason ?? '');
       result.hidden = !event.code;
       code.value = event.code ?? '';
       stop.hidden = !event.code;
       if (fresh && event.code) changed();
     });
     post({ t: 'share', room, write: mode.value === 'write' });
-  } }, (uiEnglish ? "Create code" : 'Kod oluştur'));
+  } }, t('createCode'));
   mode.addEventListener('change', () => (result.hidden = true));
-  const box = dialog((uiEnglish ? "Share" : 'Paylaş'),
-    h('p', {}, NETWORK),
-    h('p', {}, (uiEnglish ? "If Windows Firewall prompts you, allow access on the network you are using." : 'Windows güvenlik duvarı sorarsa bağlı olduğun ağ için izin ver.')),
-    h('label', {}, (uiEnglish ? "Participants " : 'Katılan '), mode),
+  const box = dialog(t('share'),
+    h('p', {}, t('network')),
+    h('p', {}, t('firewall')),
+    h('label', {}, t('guestRole'), mode),
     result,
     problem,
-    h('div', { class: 'actions' }, share, stop, h('button', { type: 'button', onclick: () => box.close() }, (uiEnglish ? "Close" : 'Kapat'))));
+    h('div', { class: 'actions' }, share, stop, h('button', { type: 'button', onclick: () => box.close() }, t('close'))));
 }
 
 /** Kodla katılma penceresi. Bağlanınca belge açılır. */
@@ -303,19 +311,19 @@ export function openJoin(joined: (room: string) => void): void {
   const code = h('input', { required: true, autocomplete: 'off', placeholder: 'beraber1:…' });
   const name = h('input', { maxlength: 40, value: localStorage.getItem('ad') ?? '' });
   const problem = h('p', { class: 'problem', role: 'alert' });
-  const go = h('button', { type: 'submit', class: 'primary' }, (uiEnglish ? "Join" : 'Katıl'));
+  const go = h('button', { type: 'submit', class: 'primary' }, t('join'));
   const form = h('form', { onsubmit: (event) => {
     event.preventDefault();
     const id = `c${++counter}`;
     const given = code.value.trim();
     go.disabled = true;
-    problem.textContent = (uiEnglish ? "Connecting" : 'Bağlanıyor');
+    problem.textContent = t('connecting');
     waiting.set(id, (answer) => {
       if (answer.t === 'data') return;
       waiting.delete(id);
       go.disabled = false;
       if (answer.t !== 'open') {
-        problem.textContent = answer.t === 'fail' ? answer.reason : (uiEnglish ? "Connection lost. Try again." : 'Bağlantı koptu, yeniden dene.');
+        problem.textContent = answer.t === 'fail' ? shellError(answer.reason) : t('dropped');
         return;
       }
       post({ t: 'leave', id });
@@ -328,10 +336,10 @@ export function openJoin(joined: (room: string) => void): void {
     });
     post({ t: 'join', id, code: given });
   } },
-    h('p', {}, NETWORK),
-    h('label', {}, (uiEnglish ? "Invitation code " : 'Davet kodu '), code),
-    h('label', {}, (uiEnglish ? "Your name " : 'Adın '), name),
+    h('p', {}, t('network')),
+    h('label', {}, t('inviteLabel'), code),
+    h('label', {}, t('yourName'), name),
     problem,
-    h('div', { class: 'actions' }, go, h('button', { type: 'button', onclick: () => box.close() }, (uiEnglish ? "Close" : 'Kapat'))));
-  const box = dialog((uiEnglish ? "Join" : 'Katıl'), form);
+    h('div', { class: 'actions' }, go, h('button', { type: 'button', onclick: () => box.close() }, t('close'))));
+  const box = dialog(t('join'), form);
 }

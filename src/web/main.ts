@@ -1,7 +1,9 @@
 import { openAccount } from './account.ts';
 import { EXE, openJoin, resume } from './exe.ts';
+import { applyPage } from './i18n.ts';
 import { openLab } from './lab.ts';
 
+applyPage();
 const main = document.getElementById('main')!;
 let close = () => {};
 let turn = 0;

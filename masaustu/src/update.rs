@@ -37,6 +37,13 @@ fn base() -> String {
     }
 }
 
+/// Depo ve exe adı değişti; aynı program iki adla da yayımlanmış olabilir.
+const ALIASES: [&str; 2] = ["beraber", "collab-editor"];
+
+fn accepted(file: &str, name: &str) -> bool {
+    file.strip_suffix(".exe").is_some_and(|stem| stem == name || (ALIASES.contains(&stem) && ALIASES.contains(&name)))
+}
+
 pub fn parse(json: &[u8], name: &str) -> io::Result<Release> {
     let bad = || io::Error::other("surum.json okunamadı");
     let value: serde_json::Value = serde_json::from_slice(json).map_err(|_| bad())?;
@@ -44,7 +51,7 @@ pub fn parse(json: &[u8], name: &str) -> io::Result<Release> {
     let size = value["boyut"].as_u64().ok_or_else(bad)?;
     let release = Release { version: text("surum")?, file: text("dosya")?, size, sha256: text("sha256")? };
     let hex = release.sha256.len() == 64 && release.sha256.bytes().all(|b| b.is_ascii_hexdigit());
-    if release.file != format!("{name}.exe") || numbers(&release.version).is_none() || !hex {
+    if !accepted(&release.file, name) || numbers(&release.version).is_none() || !hex {
         return Err(bad());
     }
     Ok(release)
@@ -266,6 +273,22 @@ mod tests {
     fn untouched(exe: &Path) {
         assert_eq!(fs::read(exe).unwrap(), b"eski surum");
         assert!(!with_suffix(exe, ".yeni.exe").is_file());
+    }
+
+    #[test]
+    fn accepts_both_names_of_this_program_and_no_other() {
+        for (name, file) in [("collab-editor", "beraber"), ("beraber", "collab-editor"), ("collab-editor", "collab-editor")] {
+            assert!(parse(&manifest(file, "0.2.0", NEW), name).is_ok(), "{name} {file}");
+        }
+        for (name, file) in [("collab-editor", "baska"), ("collab-editor", "beraber.exe.bat"), ("baska", "beraber"), ("beraber", "../beraber")] {
+            assert!(parse(&manifest(file, "0.2.0", NEW), name).is_err(), "{name} {file}");
+        }
+        // Öteki adla gelen dosyanın da özeti tutmalı.
+        let exe = folder("collab-editor").join("collab-editor.exe");
+        let json = manifest("beraber", "0.2.0", NEW);
+        let mut fetch = |url: &str, sink: &mut dyn Write| sink.write_all(if url.ends_with("surum.json") { &json } else { b"bozuk bayt" });
+        assert!(update("collab-editor", &exe, "0.1.0", &mut fetch, &|_| true).is_err());
+        untouched(&exe);
     }
 
     #[test]
