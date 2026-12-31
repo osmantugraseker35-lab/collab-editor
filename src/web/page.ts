@@ -1,13 +1,18 @@
 import { Doc, type Anchor } from '../crdt/doc.ts';
 import { Link } from '../sync/link.ts';
+import { titleOf } from '../sync/title.ts';
+import { accountName, login, openSharing, SERVERLESS } from './account.ts';
 import { h, ink } from './dom.ts';
 import { difference, openEditor, type Person } from './editor.ts';
-import { LocalCopy, remember, titleOf } from './storage.ts';
+import { LocalCopy, remember } from './storage.ts';
 import { countWords, openVersions, Versions } from './versions.ts';
 
 const NAME = 'ad';
 const RETRY_MS = 500;
 const RETRY_LIMIT_MS = 15_000;
+/** Sunucunun kapanış kodları. */
+const FORBIDDEN = 4403;
+const DELETED = 4410;
 
 function parsePerson(text: string): Person | null {
   try {
@@ -19,8 +24,16 @@ function parsePerson(text: string): Person | null {
   }
 }
 
-/** Adresi bilen herkesin yazabildiği belge. */
-export async function openPage(main: HTMLElement, room: string, start = ''): Promise<() => void> {
+/** Yapılan işe göre dışarıdan istenenler. */
+export interface PageActions {
+  /** Metni yeni bir belgeye taşır. */
+  copy(text: string): void;
+  /** Giriş yapıldı, sayfa yeniden açılsın. */
+  entered(): void;
+}
+
+/** Ortak yazılan belgenin sayfası. */
+export async function openPage(main: HTMLElement, room: string, actions: PageActions, start = ''): Promise<() => void> {
   const doc = new Doc();
   let copy: LocalCopy | null = null;
   try {
@@ -36,6 +49,8 @@ export async function openPage(main: HTMLElement, room: string, start = ''): Pro
   const people = new Map<number, Person>();
   let marks: { anchor: Anchor; head: Anchor } = { anchor: null, head: null };
   let trouble = '';
+  let closedWith = 0;
+  const account = accountName();
   const status = h('p', { class: 'status', role: 'status' });
   const others = h('p', { class: 'others' });
   const words = h('p', { class: 'words' });
@@ -44,6 +59,7 @@ export async function openPage(main: HTMLElement, room: string, start = ''): Pro
     announce();
   } });
   const paper = h('div', { class: 'paper' });
+  const denied = h('div', { class: 'denied', hidden: true });
 
   const wire = import.meta.env.VITE_SUNUCUSUZ ? openTabs(room, doc, events()) : openSocket(room, doc, events());
   const editor = openEditor({
@@ -59,18 +75,21 @@ export async function openPage(main: HTMLElement, room: string, start = ''): Pro
   main.replaceChildren(
     h('h1', { class: 'hidden' }, 'Belge'),
     h('div', { class: 'bar' },
-      h('label', {}, 'Adın ', name),
+      !account && h('label', {}, 'Adın ', name),
       others,
       status,
       words,
       h('div', { class: 'actions' },
         h('button', { type: 'button', title: 'Ctrl+S', onclick: keep }, 'Sürüm kaydet'),
-        h('button', { type: 'button', onclick: () => openVersions(versions, restore) }, 'Geçmiş'),
-        h('button', { type: 'button', onclick: (event) => void share(event.currentTarget as HTMLButtonElement) }, 'Bağlantıyı kopyala'),
+        h('button', { type: 'button', onclick: () => openVersions(versions, editor.view.state.readOnly ? null : restore) }, 'Geçmiş'),
+        SERVERLESS
+          ? h('button', { type: 'button', onclick: (event) => void share(event.currentTarget as HTMLButtonElement) }, 'Bağlantıyı kopyala')
+          : h('button', { type: 'button', onclick: () => void openSharing(room, () => actions.copy(doc.toString())) }, 'Paylaş'),
         h('button', { type: 'button', onclick: download }, 'İndir'),
       ),
     ),
     paper,
+    denied,
   );
   const unsubscribe = doc.subscribe(show);
   const hide = () => {
@@ -88,15 +107,18 @@ export async function openPage(main: HTMLElement, room: string, start = ''): Pro
   function events() {
     return {
       saved: () => show(),
-      presence(agent: number, text: string) {
+      access: () => show(),
+      presence(agent: number, text: string, user: string) {
         const person = text ? parsePerson(text) : null;
-        if (person) people.set(agent, person);
+        // Hesap adını sunucu doğrular, elle yazılan ad hesapla karışmasın.
+        if (person) people.set(agent, { ...person, name: user || (SERVERLESS ? person.name : `${person.name} (misafir)`) });
         else people.delete(agent);
         editor.refreshPeople();
         show();
       },
-      connection(reason: string) {
+      connection(reason: string, code: number) {
         trouble = reason;
+        closedWith = code;
         people.clear();
         editor.refreshPeople();
         show();
@@ -105,15 +127,37 @@ export async function openPage(main: HTMLElement, room: string, start = ''): Pro
   }
 
   function announce(): void {
-    wire.link.presence = JSON.stringify({ name: name.value.trim() || 'Misafir', ...marks } satisfies Person);
+    wire.link.presence = JSON.stringify({ name: account ?? (name.value.trim() || 'Misafir'), ...marks } satisfies Person);
   }
 
   function show(): void {
-    const text = wire.describe(trouble, copy !== null);
+    const shut = closedWith === FORBIDDEN || closedWith === DELETED;
+    const text = closedWith === DELETED ? 'Belge silindi, burada gördüğün bu tarayıcıdaki kopyası'
+      : closedWith === FORBIDDEN ? 'Bu belgeye girme iznin yok, burada gördüğün bu tarayıcıdaki kopyası'
+        : wire.describe(trouble, copy !== null);
+    editor.readOnly = shut || !wire.link.writable;
+    const empty = shut && doc.length === 0;
+    if (empty && denied.hidden) denied.replaceChildren(...explain());
+    denied.hidden = !empty;
+    paper.hidden = empty;
+    status.hidden = empty;
     if (status.textContent !== text) status.textContent = text;
     words.textContent = `${countWords(doc.toString())} sözcük`;
     document.title = titleOf(doc.toString()) || 'Boş belge';
     others.replaceChildren(...[...people].map(([agent, person]) => h('span', { class: `person ${ink(agent)}` }, person.name)));
+  }
+
+  /** Girilemeyen belgenin yerinde duran açıklama. */
+  function explain(): HTMLElement[] {
+    if (closedWith === DELETED) return [h('h2', {}, 'Bu belge silinmiş'), h('p', {}, h('a', { href: '#/' }, 'Ana sayfaya dön'))];
+    const advice = account
+      ? `${account} hesabıyla girdin. Sahibinden seni belgeye eklemesini iste, eklenince burada kendiliğinden açılır.`
+      : 'Belge herkese açık değil. Eklenen hesaplardan biri seninse giriş yap.';
+    return [
+      h('h2', {}, 'Bu belgeye girme iznin yok'),
+      h('p', {}, advice),
+      ...(account ? [] : [h('button', { type: 'button', class: 'primary', onclick: () => login(actions.entered) }, 'Giriş yap')]),
+    ];
   }
 
   function keep(): void {
@@ -167,8 +211,9 @@ export async function openPage(main: HTMLElement, room: string, start = ''): Pro
 
 interface Events {
   saved(): void;
-  presence(agent: number, text: string): void;
-  connection(reason: string): void;
+  access(write: boolean): void;
+  presence(agent: number, text: string, user: string): void;
+  connection(reason: string, code: number): void;
 }
 
 interface Wire {
@@ -192,21 +237,25 @@ function openSocket(room: string, doc: Doc, events: Events): Wire {
     url.protocol = url.protocol.replace('http', 'ws');
     url.hash = '';
     const current = new WebSocket(url);
+    let entered = false;
     socket = current;
     current.binaryType = 'arraybuffer';
     current.onopen = () => {
       link.open();
-      events.connection('');
     };
     current.onmessage = ({ data }) => {
+      // Bağlantı kurulsa da izin yoksa hemen kapanır, içeri girildiği ilk iletiden anlaşılır.
+      if (!entered) events.connection('', 0);
+      entered = true;
       wait = RETRY_MS;
       link.receive(new Uint8Array(data as ArrayBuffer));
     };
-    current.onclose = ({ reason }) => {
+    current.onclose = ({ reason, code }) => {
       if (socket !== current) return;
       socket = null;
       link.close();
-      events.connection(reason);
+      events.connection(reason, code);
+      if (code === DELETED) return;
       // Herkes aynı anda geri dönmesin diye süreye rastgelelik katılır.
       timer = setTimeout(enter, wait * (0.5 + Math.random()));
       wait = Math.min(wait * 2, RETRY_LIMIT_MS);
@@ -224,6 +273,7 @@ function openSocket(room: string, doc: Doc, events: Events): Wire {
       current?.close();
     },
     describe(trouble, local) {
+      if (socket?.readyState === WebSocket.OPEN && !link.writable) return 'Yalnızca okuyabilirsin';
       if (socket?.readyState === WebSocket.OPEN) return link.saved ? 'Kaydedildi' : 'Kaydediliyor';
       const kept = local ? 'yazdıkların bu tarayıcıda duruyor' : 'bu sayfayı kapatma';
       return `Bağlantı yok${trouble && ` (${trouble})`}, ${kept}`;

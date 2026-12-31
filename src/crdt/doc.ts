@@ -49,6 +49,9 @@ function splitsPair(text: string, offset: number): boolean {
  */
 export class Doc {
   readonly agent: number;
+  /** Açıkken silinen metin tutulmaz, yalnızca yeri kalır. Metni atılan silme geri alınamaz. */
+  forget = false;
+  #forgotten = 0;
   readonly #sequence = new Sequence();
   // Yazarlar içeride küçük dizinlerle tutulur, 0 bu kopyadır.
   readonly #names: number[];
@@ -69,6 +72,11 @@ export class Doc {
 
   get length(): number {
     return this.#sequence.visible;
+  }
+
+  /** Bu belgede metni atılan karakter sayısı. Arttıysa belgenin eski kayıtlarında silinmiş metin vardır. */
+  get forgotten(): number {
+    return this.#forgotten;
   }
 
   toString(): string {
@@ -158,8 +166,9 @@ export class Doc {
 
   /** Parçayı sıraya ve yazarının kaydına ekler. Soldakinin devamıysa onu uzatır. */
   #store(place: Span | null, span: Span): void {
-    if (place && !place.deleted && place.continuesWith(span)) {
+    if (place && !place.deleted && !span.deleted && place.continuesWith(span)) {
       place.text += span.text;
+      place.length += span.length;
       this.#sequence.resize(place, span.length, span.length);
     } else {
       this.#sequence.insertAfter(place, span);
@@ -180,6 +189,10 @@ export class Doc {
   #bury(span: Span): void {
     this.#sequence.resize(span, 0, -span.length);
     span.deleted = true;
+    if (this.forget) {
+      span.text = '';
+      this.#forgotten += span.length;
+    }
     // Harf harf silmek geride harf başına bir parça bırakmasın.
     const previous = this.#sequence.previousInLeaf(span);
     const joined = previous !== null && this.#join(previous, span) ? previous : span;
@@ -188,7 +201,7 @@ export class Doc {
   }
 
   #join(span: Span, next: Span): boolean {
-    if (!span.deleted || !next.deleted || !span.continuesWith(next)) return false;
+    if (!span.deleted || !next.deleted || span.gone !== next.gone || !span.continuesWith(next)) return false;
     if (!this.#sequence.join(span, next)) return false;
     const log = this.#logs[span.agent];
     log.splice(this.#search(log, next.seq), 1);
@@ -231,8 +244,10 @@ export class Doc {
     if (offset === 0) return span;
     const { agent, seq, rightAgent, rightSeq, deleted } = span;
     const text = span.text.slice(offset);
-    const rest = new Span(agent, seq + offset, text, agent, seq + offset - 1, rightAgent, rightSeq, deleted);
+    const length = span.length - offset;
+    const rest = new Span(agent, seq + offset, text, agent, seq + offset - 1, rightAgent, rightSeq, deleted, length);
     span.text = span.text.slice(0, offset);
+    span.length = offset;
     this.#sequence.resize(span, -rest.length, -rest.visible);
     this.#sequence.insertAfter(span, rest);
     const log = this.#logs[agent];
@@ -279,6 +294,7 @@ export class Doc {
         agent: this.#names[agent],
         seq: head.seq + skip,
         text: text.slice(skip),
+        gone: head.gone ? run.at(-1)!.end - head.seq - skip : undefined,
         left: skip > 0 ? { agent: this.#names[agent], seq: head.seq + skip - 1 } : this.#id(head.leftAgent, head.leftSeq),
         right: this.#id(head.rightAgent, head.rightSeq),
       });
@@ -288,7 +304,8 @@ export class Doc {
       const entry = log[i];
       if (entry instanceof Span) {
         // Sonradan araya yazıldığı için bölünmüş parçalar tek ekleme olarak gider.
-        if (run.length > 0 && !run.at(-1)!.continuesWith(entry)) flush();
+        const last = run.at(-1);
+        if (last && (last.gone !== entry.gone || !last.continuesWith(entry))) flush();
         run.push(entry);
         continue;
       }
@@ -451,7 +468,9 @@ export class Doc {
     const at = place ? this.#sequence.visibleBefore(place) + place.visible : 0;
     const leftSeq = op.left ? op.left.seq : NONE;
     const rightSeq = op.right ? op.right.seq : NONE;
-    this.#store(place, new Span(agent, op.seq, op.text, leftAgent, leftSeq, rightAgent, rightSeq, false));
+    const gone = op.gone !== undefined;
+    this.#store(place, new Span(agent, op.seq, op.text, leftAgent, leftSeq, rightAgent, rightSeq, gone, sizeOf(op)));
+    if (gone) return;
     this.#open!.edits.push({ at, remove: 0, insert: op.text });
   }
 
@@ -527,13 +546,17 @@ export class Doc {
     }
   }
 
-  /** Silinmiş karakterlerin metnini eski yerlerine yeniden yazar. Yeni karakterlerin sırasını döndürür. */
+  /** Silinmiş karakterlerin metnini eski yerlerine yeniden yazar, metni atılmışları geçer. Yeni karakterlerin sırasını döndürür. */
   rewriteIds(agent: number, seq: number, length: number): { from: number; to: number; length: number }[] {
     const index = this.#indexes.get(agent)!;
     const moved: { from: number; to: number; length: number }[] = [];
     for (const end = seq + length; seq < end; ) {
       const span = this.#span(index, seq);
       const stop = Math.min(span.end, end);
+      if (span.gone) {
+        seq = stop;
+        continue;
+      }
       const text = span.text.slice(seq - span.seq, stop - span.seq);
       if (stop < span.end) this.#split(span, stop - span.seq);
       const at = this.#sequence.visibleBefore(span) + span.visible;
@@ -545,8 +568,8 @@ export class Doc {
   }
 
   /** İç yapı, silinenler dahil belge sırasında. */
-  *spans(): Generator<{ agent: number; seq: number; text: string; deleted: boolean }> {
-    for (const { agent, seq, text, deleted } of this.#sequence) yield { agent: this.#names[agent], seq, text, deleted };
+  *spans(): Generator<{ agent: number; seq: number; text: string; length: number; deleted: boolean }> {
+    for (const { agent, seq, text, length, deleted } of this.#sequence) yield { agent: this.#names[agent], seq, text, length, deleted };
   }
 
   /** Testler için: iç yapı tutarlı mı? */
@@ -567,14 +590,17 @@ export class Doc {
 }
 
 function sizeOf(op: Op): number {
-  return op.kind === 'insert' ? op.text.length : op.length;
+  return op.kind === 'insert' ? (op.gone ?? op.text.length) : op.length;
 }
 
 /** İşlemin zaten bilinen ilk `count` birimini atar. */
 function trim(op: Op, count: number): Op {
   if (count === 0) return op;
   const seq = op.seq + count;
-  if (op.kind === 'insert') return { ...op, seq, text: op.text.slice(count), left: { agent: op.agent, seq: seq - 1 } };
+  if (op.kind === 'insert') {
+    const gone = op.gone && op.gone - count;
+    return { ...op, seq, text: op.text.slice(count), gone, left: { agent: op.agent, seq: seq - 1 } };
+  }
   const target = { agent: op.target.agent, seq: op.target.seq + count * op.step };
   return { ...op, seq, length: op.length - count, target };
 }

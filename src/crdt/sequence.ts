@@ -110,6 +110,7 @@ export class Sequence {
     const { spans } = span.leaf;
     spans.splice(spans.indexOf(next), 1);
     span.text += next.text;
+    span.length += next.length;
     return true;
   }
 
@@ -169,6 +170,7 @@ export class Sequence {
         for (const span of node.spans) {
           if (span.leaf !== node) throw new Error('parça başka yaprağı gösteriyor');
           if (span.length === 0) throw new Error('boş parça');
+          if (span.gone ? !span.deleted : span.text.length !== span.length) throw new Error('parçanın metni boyuyla tutmuyor');
           width += span.length;
           visible += span.visible;
         }

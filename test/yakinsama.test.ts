@@ -53,6 +53,8 @@ class Peer {
   edit(random: Random, hot: number): void {
     const { doc } = this;
     const choice = random.next();
+    // Kimi kopya silineni tutar, kimi hemen atar, kimi arada fikir değiştirir.
+    if (random.chance(0.1)) doc.forget = !doc.forget;
     if (choice < 0.08) {
       this.history.undo();
     } else if (choice < 0.12) {
@@ -118,8 +120,9 @@ function run(seed: number, steps: number): void {
     expect(reference.toString()).toBe(text);
     expect(doc.vector()).toEqual(new Map([...doc.vector()].map(([agent]) => [agent, peers[0].doc.vector().get(agent)])));
   }
-  // Baştan kurulan kopya da aynı yere varmalı.
+  // Baştan kurulan kopya da aynı yere varmalı, silineni atsa bile.
   const fresh = new Doc();
+  fresh.forget = seed % 2 === 0;
   const everything = peers[0].doc.encode();
   if (everything) fresh.apply(everything);
   fresh.check();

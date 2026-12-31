@@ -3,12 +3,17 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { extname, join } from 'node:path';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
-import type { Connection, Room } from '../sync/room.ts';
-import { ROOM_NAME, Rooms, type RoomOptions } from './rooms.ts';
+import type { Room } from '../sync/room.ts';
+import { Accounts } from './accounts.ts';
+import { createApi, sameOrigin, sessionToken, type ApiOptions } from './api.ts';
+import { ROOM_NAME, Rooms, type RoomOptions, type Visitor } from './rooms.ts';
+import { Store } from './store.ts';
 
-export interface ServerOptions extends RoomOptions {
+export interface ServerOptions extends RoomOptions, ApiOptions {
   readonly port: number;
   readonly host: string;
+  /** Hesapsız yeni belge açılabilir mi? */
+  readonly guests: boolean;
   /** Derlenmiş sayfaların klasörü. */
   readonly pages: string;
 }
@@ -30,9 +35,7 @@ const SECURITY = {
 };
 
 const PATH = '/esitle/';
-const MESSAGE_LIMIT = 8 * 2 ** 20;
-/** Bu kadar geride kalan bağlantı kesilir, yeniden bağlanınca eksiğini toplu alır. */
-const BACKLOG_LIMIT = 16 * 2 ** 20;
+const API = '/api/';
 const PING_MS = 30_000;
 
 export interface Server {
@@ -42,17 +45,28 @@ export interface Server {
 
 export async function startServer(options: ServerOptions): Promise<Server> {
   const pages = await loadPages(options.pages);
-  const rooms = new Rooms(options);
-  const http = createServer((request, response) => servePage(pages, request, response));
-  const sockets = new WebSocketServer({ noServer: true, maxPayload: MESSAGE_LIMIT });
+  const store = new Store(options.folder);
+  await store.importLogs(options.folder);
+  const accounts = new Accounts(store, options.guests);
+  const rooms = new Rooms(options, store, accounts);
+  const api = createApi(accounts, rooms, options);
+  const http = createServer((request, response) => {
+    const path = request.url!.split('?')[0];
+    if (path.startsWith(API)) void api(request, response, path.slice(API.length));
+    else servePage(pages, request, response);
+  });
+  // Belgenin tamamı tek iletide gidebilir.
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: options.documentBytes + 2 ** 20 });
 
   http.on('upgrade', (request, socket, head) => {
     const name = request.url?.startsWith(PATH) ? request.url.slice(PATH.length) : '';
-    if (!ROOM_NAME.test(name)) {
-      socket.end('HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n');
+    const refusal = !ROOM_NAME.test(name) ? '404 Not Found' : !sameOrigin(request) ? '403 Forbidden' : null;
+    if (refusal) {
+      socket.end(`HTTP/1.1 ${refusal}\r\nconnection: close\r\n\r\n`);
       return;
     }
-    sockets.handleUpgrade(request, socket, head, (ws) => void serve(rooms, name, ws));
+    const token = sessionToken(request);
+    sockets.handleUpgrade(request, socket, head, (ws) => serve(rooms, name, token, accounts, ws, options.documentBytes));
   });
 
   const waiting = new WeakSet<WebSocket>();
@@ -73,46 +87,46 @@ export async function startServer(options: ServerOptions): Promise<Server> {
     http.once('error', reject);
     http.listen(options.port, options.host, resolve);
   });
+  const close = async () => {
+    clearInterval(pings);
+    http.close();
+    await rooms.close();
+    await store.close();
+    for (const ws of sockets.clients) ws.terminate();
+    http.closeAllConnections();
+  };
+  let closing: Promise<void> | undefined;
   return {
     port: (http.address() as AddressInfo).port,
-    async close() {
-      clearInterval(pings);
-      http.close();
-      await rooms.close();
-      for (const ws of sockets.clients) ws.terminate();
-      http.closeAllConnections();
-    },
+    close: () => (closing ??= close()),
   };
 }
 
-async function serve(rooms: Rooms, name: string, ws: WebSocket): Promise<void> {
-  const connection: Connection = {
+function serve(rooms: Rooms, name: string, token: string | undefined, accounts: Accounts, ws: WebSocket, documentBytes: number): void {
+  // Bu kadar geride kalan bağlantı kesilir, yeniden bağlanınca eksiğini toplu alır.
+  const backlog = documentBytes * 2 + 2 ** 20;
+  const visitor: Visitor = {
+    token,
+    account: accounts.session(token),
+    write: false,
+    user: '',
     send(bytes) {
-      if (ws.bufferedAmount > BACKLOG_LIMIT) ws.terminate();
+      if (ws.bufferedAmount > backlog) ws.terminate();
       else ws.send(bytes);
     },
-    reject(reason) {
-      ws.close(1008, reason);
+    reject(reason, code = 1008) {
+      ws.close(code, reason);
     },
   };
-  // Belge diskten okunurken gelen iletiler bekler.
   let room: Room | null = null;
-  const early: Buffer[] = [];
-  ws.on('message', (data: RawData, binary) => {
-    if (!binary) connection.reject('ileti ikili değil');
-    else if (room) room.receive(connection, data as Buffer);
-    else early.push(data as Buffer);
-  });
   ws.on('error', () => ws.terminate());
-  ws.on('close', () => void rooms.leave(name, connection));
+  ws.on('close', () => rooms.leave(name, visitor));
+  ws.on('message', (data: RawData, binary) => {
+    if (!binary) visitor.reject('ileti ikili değil');
+    else if (ws.readyState === ws.OPEN) room?.receive(visitor, data as Buffer);
+  });
   try {
-    const joined = await rooms.join(name, connection);
-    if (ws.readyState !== ws.OPEN) {
-      await rooms.leave(name, connection);
-      return;
-    }
-    for (const data of early) joined.receive(connection, data);
-    room = joined;
+    room = rooms.join(name, visitor);
   } catch (error) {
     console.error(`${name}: açılamadı`, error);
     ws.close(1011, 'belge açılamadı');

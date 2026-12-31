@@ -1,3 +1,4 @@
+import { openAccount } from './account.ts';
 import { openLab } from './lab.ts';
 
 const main = document.getElementById('main')!;
@@ -27,7 +28,7 @@ async function route(): Promise<void> {
   const { openPage } = await import('./page.ts');
   const text = incoming;
   incoming = '';
-  const opened = await openPage(main, room, text);
+  const opened = await openPage(main, room, { copy: create, entered: () => location.reload() }, text);
   // Açılırken başka sayfaya geçilmiş olabilir.
   if (mine === turn) close = opened;
   else opened();
@@ -59,4 +60,5 @@ addEventListener('hashchange', () => {
   scrollTo(0, 0);
   void route();
 });
-void route();
+// Yetkiler çereze bağlı, hesap değişince açık bağlantı yeni çerezle kurulmalı.
+void openAccount(document.getElementById('account')!, () => location.reload()).then(route);

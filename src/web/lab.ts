@@ -3,6 +3,7 @@ import { Room } from '../sync/room.ts';
 import { h, ink } from './dom.ts';
 import { openEditor, type Person } from './editor.ts';
 import { FakeNetwork, type FakeCable } from './network.ts';
+import { accountDocuments, accountName } from './account.ts';
 import { documents, forget } from './storage.ts';
 
 const PEOPLE = ['Ayşe', 'Berk', 'Ceren'];
@@ -51,8 +52,16 @@ export function openLab(main: HTMLElement): () => void {
   const owner = h('select', { onchange: refresh }, ...PEOPLE.map((name, i) => h('option', { value: i }, name)));
   const inside = h('p', { class: 'inside' });
   const recent = documents();
+  const mine = h('section', { hidden: true });
+  void accountDocuments().then((list) => {
+    if (list.length === 0) return;
+    mine.append(h('h2', {}, 'Hesabındaki belgeler'), h('ul', { class: 'documents' }, ...list.map(({ room, title, owner, access }) =>
+      h('li', {}, h('a', { href: `#/${room}` }, title || 'Boş belge'), h('span', {}, owner === accountName() ? '' : `${owner}, ${access === 'write' ? 'yazabilirsin' : 'okuyabilirsin'}`)))));
+    mine.hidden = false;
+  });
 
   main.replaceChildren(
+    mine,
     recent.length > 0 && h('section', {},
       h('h2', {}, 'Bu tarayıcıdaki belgeler'),
       h('ul', { class: 'documents' }, ...recent.map(({ room, title }) => entry(room, title || 'Boş belge'))),

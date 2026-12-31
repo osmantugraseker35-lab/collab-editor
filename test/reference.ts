@@ -23,7 +23,7 @@ export class Reference {
     for (let moved = true; moved; ) {
       moved = false;
       this.#waiting = this.#waiting.filter((op) => {
-        const size = op.kind === 'insert' ? op.text.length : op.length;
+        const size = op.kind === 'insert' ? (op.gone ?? op.text.length) : op.length;
         for (let i = 0; i < size; i++) {
           if (op.seq + i !== (this.#next.get(op.agent) ?? 0)) continue;
           if (!this.#unit(op, i)) return true;
@@ -61,7 +61,7 @@ export class Reference {
     }
     const left = i === 0 ? op.left : { agent, seq: seq - 1 };
     if (!this.#known(left) || !this.#known(op.right)) return false;
-    this.#integrate({ agent, seq, char: op.text[i], left, right: op.right, deleted: false });
+    this.#integrate({ agent, seq, char: op.text[i] ?? '', left, right: op.right, deleted: op.gone !== undefined });
     return true;
   }
 

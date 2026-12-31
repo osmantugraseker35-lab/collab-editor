@@ -8,12 +8,14 @@ export const NONE = -1;
  *
  * Her karakterin kimliği (yazar, sıra) ikilisidir. İlk karakter yazılırken solunda ve sağında
  * ne olduğu saklanır; sonrakilerin solu bir önceki karakter, sağı ilkininkiyle aynıdır.
- * Silinen karakter yerinde kalır, çünkü başkası ona bakarak yazmış olabilir.
+ * Silinen karakterin yeri kalır, çünkü başkası ona bakarak yazmış olabilir. Metni atılabilir, o zaman
+ * `text` boştur ve geriye yalnızca `length` kalır.
  */
 export class Span {
   readonly agent: number;
   readonly seq: number;
   text: string;
+  length: number;
   readonly leftAgent: number;
   readonly leftSeq: number;
   readonly rightAgent: number;
@@ -30,10 +32,12 @@ export class Span {
     rightAgent: number,
     rightSeq: number,
     deleted: boolean,
+    length = text.length,
   ) {
     this.agent = agent;
     this.seq = seq;
     this.text = text;
+    this.length = length;
     this.leftAgent = leftAgent;
     this.leftSeq = leftSeq;
     this.rightAgent = rightAgent;
@@ -41,16 +45,17 @@ export class Span {
     this.deleted = deleted;
   }
 
-  get length(): number {
-    return this.text.length;
-  }
-
   get end(): number {
-    return this.seq + this.text.length;
+    return this.seq + this.length;
   }
 
   get visible(): number {
-    return this.deleted ? 0 : this.text.length;
+    return this.deleted ? 0 : this.length;
+  }
+
+  /** Silinmiş ve metni atılmış. */
+  get gone(): boolean {
+    return this.text === '';
   }
 
   /** `next`, bu parçanın devamı olarak yazılmışsa ikisi tek parça sayılabilir. */

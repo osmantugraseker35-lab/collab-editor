@@ -1,5 +1,6 @@
 import { Doc } from '../crdt/doc.ts';
 import type { Vector } from '../crdt/update.ts';
+import { titleOf } from '../sync/title.ts';
 import { dropVersions } from './versions.ts';
 
 const COMPACT_AFTER = 50;
@@ -18,10 +19,6 @@ export function documents(): Recent[] {
   } catch {
     return [];
   }
-}
-
-export function titleOf(text: string): string {
-  return text.trimStart().split('\n', 1)[0].slice(0, 80);
 }
 
 export function remember(room: string, text: string): void {
@@ -86,11 +83,13 @@ export class LocalCopy {
       done(store.index('room').getAll(this.#room)) as Promise<{ update: Uint8Array }[]>,
     ]);
     const stored = new Doc();
+    // Geri alma yalnızca sayfa açıkken çalışır, önceki açılışta silinenlerin metni saklanmaz.
+    stored.forget = true;
     for (const { update } of rows) stored.apply(update);
     const snapshot = stored.encode();
     if (!snapshot) return;
     // Okuma ve yazma aynı işlemde: başka bir sekmenin araya yazdığı silinmez.
-    if (rows.length > COMPACT_AFTER) {
+    if (rows.length > COMPACT_AFTER || stored.forgotten > 0) {
       for (const key of keys) store.delete(key);
       store.add({ room: this.#room, update: snapshot });
     }

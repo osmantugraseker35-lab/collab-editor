@@ -8,6 +8,8 @@ class Wire implements Connection {
   readonly link: Link;
   readonly toRoom: Uint8Array[] = [];
   readonly toLink: Uint8Array[] = [];
+  write = true;
+  user = '';
   readonly #room: Room;
 
   constructor(doc: Doc, room: Room) {

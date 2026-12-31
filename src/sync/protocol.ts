@@ -6,6 +6,7 @@ const STATE = 1;
 const UPDATE = 2;
 const SAVED = 3;
 const PRESENCE = 4;
+const ACCESS = 5;
 
 const PRESENCE_LIMIT = 1024;
 
@@ -17,8 +18,10 @@ export type Message =
   | { readonly kind: 'update'; readonly update: Uint8Array }
   /** Sunucu bu duruma kadar her şeyi diske yazdı. */
   | { readonly kind: 'saved'; readonly vector: Vector }
-  /** İmleç ve ad. Boş metin, yazarın ayrıldığını bildirir. */
-  | { readonly kind: 'presence'; readonly agent: number; readonly text: string };
+  /** İmleç ve ad. Boş metin, yazarın ayrıldığını bildirir. `user` hesabın adıdır, onu yalnızca sunucu doldurur. */
+  | { readonly kind: 'presence'; readonly agent: number; readonly text: string; readonly user: string }
+  /** Sunucu bu bağlantının yazıp yazamayacağını bildirir. */
+  | { readonly kind: 'access'; readonly write: boolean };
 
 export function encodeMessage(message: Message): Uint8Array<ArrayBuffer> {
   const writer = new Writer();
@@ -37,6 +40,11 @@ export function encodeMessage(message: Message): Uint8Array<ArrayBuffer> {
       writer.number(PRESENCE);
       writer.number(message.agent);
       writer.text(message.text);
+      writer.text(message.user);
+      break;
+    case 'access':
+      writer.number(ACCESS);
+      writer.number(message.write ? 1 : 0);
   }
   return writer.finish();
 }
@@ -54,10 +62,12 @@ export function decodeMessage(bytes: Uint8Array): Message {
       return { kind: 'update', update: reader.rest() };
     case PRESENCE: {
       const agent = reader.number();
-      const text = reader.text();
+      const [text, user] = [reader.text(), reader.text()];
       if (text.length > PRESENCE_LIMIT || !reader.done) throw new FormatError('geçersiz imleç bilgisi');
-      return { kind: 'presence', agent, text };
+      return { kind: 'presence', agent, text, user };
     }
+    case ACCESS:
+      return { kind: 'access', write: reader.number() === 1 };
     default:
       throw new FormatError('bilinmeyen ileti');
   }

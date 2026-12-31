@@ -1,16 +1,22 @@
 import { FormatError } from '../crdt/bytes.ts';
 import { Doc } from '../crdt/doc.ts';
+import { decodeOps } from '../crdt/update.ts';
 import { decodeMessage, encodeMessage } from './protocol.ts';
 
 export interface Connection {
   send(bytes: Uint8Array<ArrayBuffer>): void;
   /** Bağlantıyı sebebiyle birlikte kapatır. */
-  reject(reason: string): void;
+  reject(reason: string, code?: number): void;
+  /** Yazma izni var mı? */
+  write: boolean;
+  /** Hesabının adı, misafirde boş. */
+  user: string;
 }
 
-interface Presence {
+export interface Person {
   readonly agent: number;
   readonly text: string;
+  readonly user: string;
 }
 
 const PENDING_LIMIT = 10_000;
@@ -18,14 +24,23 @@ const PENDING_LIMIT = 10_000;
 /** Bir belgeye bağlı olanların buluştuğu yer. Sunucuda da sayfadaki ağ deneyinde de aynı kod çalışır. */
 export class Room {
   readonly doc = new Doc();
-  /** Boyut sınırını aşan belge okunur ama yazılamaz. */
+  /** Boyut sınırını aşan belge okunur ve kısaltılabilir, uzatılamaz. */
   full = false;
-  readonly #people = new Map<Connection, Presence | null>();
-  readonly #store: (update: Uint8Array) => Promise<void>;
+  readonly #people = new Map<Connection, Person | null>();
+  /** Bu belgeye başka süreçlerden bağlı olanlar. */
+  readonly #elsewhere = new Map<number, Person>();
+  readonly #store: (update: Uint8Array | null, from: Connection) => Promise<void>;
+  readonly #moved: (person: Person) => void;
 
-  /** `store` güncellemeyi kalıcı yazınca biter. */
-  constructor(store: (update: Uint8Array) => Promise<void> = async () => {}) {
+  /** `store` güncellemeyi ve ondan önce gelenleri kalıcı yazınca biter, `moved` imleç oynadıkça çağrılır. */
+  constructor(
+    store: (update: Uint8Array | null, from: Connection) => Promise<void> = async () => {},
+    moved: (person: Person) => void = () => {},
+  ) {
     this.#store = store;
+    this.#moved = moved;
+    // Sunucunun silinmiş metne ihtiyacı yok, geri almak isteyen kopya kendi metnini saklar.
+    this.doc.forget = true;
   }
 
   get size(): number {
@@ -34,15 +49,38 @@ export class Room {
 
   join(connection: Connection): void {
     this.#people.set(connection, null);
-    for (const presence of this.#people.values()) {
-      if (presence) connection.send(encodeMessage({ kind: 'presence', ...presence }));
+    connection.send(encodeMessage({ kind: 'access', write: connection.write }));
+    for (const person of [...this.#people.values(), ...this.#elsewhere.values()]) {
+      if (person) connection.send(encodeMessage({ kind: 'presence', ...person }));
     }
   }
 
+  /** Yazma izni değişti. */
+  permit(connection: Connection, write: boolean): void {
+    if (!this.#people.has(connection) || connection.write === write) return;
+    connection.write = write;
+    connection.send(encodeMessage({ kind: 'access', write }));
+  }
+
+  /** Başka süreçte yazılıp kaydedilmiş güncellemeyi buradakilere ulaştırır. */
+  absorb(update: Uint8Array): void {
+    const before = this.doc.vector();
+    this.doc.apply(update);
+    const accepted = this.doc.encode(before);
+    if (accepted) this.#broadcast(encodeMessage({ kind: 'update', update: accepted }));
+  }
+
+  /** Başka sürece bağlı birinin imleci. */
+  meet(person: Person): void {
+    if (person.text) this.#elsewhere.set(person.agent, person);
+    else this.#elsewhere.delete(person.agent);
+    this.#broadcast(encodeMessage({ kind: 'presence', ...person }));
+  }
+
   leave(connection: Connection): void {
-    const presence = this.#people.get(connection);
+    const person = this.#people.get(connection);
     this.#people.delete(connection);
-    if (presence) this.#broadcast(encodeMessage({ kind: 'presence', agent: presence.agent, text: '' }));
+    if (person) this.#announce({ agent: person.agent, text: '', user: '' });
   }
 
   rejectAll(reason: string): void {
@@ -75,8 +113,10 @@ export class Room {
       case 'presence': {
         const known = this.#people.get(connection);
         if (known && known.agent !== message.agent) throw new FormatError('yazar kimliği bağlantı sırasında değişti');
-        this.#people.set(connection, { agent: message.agent, text: message.text });
-        this.#broadcast(bytes, connection);
+        // Hesap adını istemci değil sunucu söyler.
+        const person = { agent: message.agent, text: message.text, user: connection.user };
+        this.#people.set(connection, person);
+        this.#announce(person, connection);
         break;
       }
       default:
@@ -89,7 +129,9 @@ export class Room {
    * diğerlerine o gönderilir; bozuk ya da eksik parçalı bir güncelleme kimseye ulaşmaz.
    */
   #update(connection: Connection, update: Uint8Array): void {
-    if (this.full) throw new FormatError('belge boyut sınırını aştı');
+    // İzni yeni kalkmış olabilir, yoldaki güncellemesi için bağlantısı kesilmez.
+    if (!connection.write) return;
+    if (this.full && grows(update)) throw new FormatError('belge boyut sınırını aştı');
     const before = this.doc.vector();
     try {
       this.doc.apply(update);
@@ -108,11 +150,23 @@ export class Room {
       if (this.#people.has(connection)) connection.send(encodeMessage({ kind: 'saved', vector }));
     };
     // Yazılamadıysa onay gitmez. Odayı kapatmak depoyu yönetenin işidir.
-    this.#store(update ?? new Uint8Array()).then(done, () => {});
+    this.#store(update, connection).then(done, () => {});
+  }
+
+  #announce(person: Person, except?: Connection): void {
+    this.#broadcast(encodeMessage({ kind: 'presence', ...person }), except);
+    this.#moved(person);
   }
 
   #broadcast(bytes: Uint8Array, except?: Connection): void {
     const copy = new Uint8Array(bytes);
     for (const other of this.#people.keys()) if (other !== except) other.send(copy);
   }
+}
+
+/** Yazdığı sildiğinden çok mu? */
+function grows(update: Uint8Array): boolean {
+  let change = 0;
+  for (const op of decodeOps(update)) change += op.kind === 'insert' ? op.text.length : -op.length;
+  return change > 0;
 }

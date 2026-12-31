@@ -68,6 +68,12 @@ export class Versions {
     return false;
   }
 
+  /** Eski hâlleri siler, şimdiki metin kalır. */
+  clear(): void {
+    localStorage.removeItem(this.#key);
+    this.keep();
+  }
+
   close(): void {
     clearInterval(this.#timer);
     this.keep();
@@ -78,24 +84,30 @@ const when = (time: number) =>
   new Date(time).toLocaleString('tr', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Istanbul' });
 
 /** Eski hâlleri gösterir, seçilene dönülmek istenirse `restore` çağrılır. */
-export function openVersions(versions: Versions, restore: (text: string) => void): void {
+export function openVersions(versions: Versions, restore: ((text: string) => void) | null): void {
   versions.keep();
   const list = versions.list;
   const preview = h('pre', { tabindex: 0, 'aria-label': 'Seçilen sürüm' });
   const back = h('button', { type: 'button', class: 'primary', onclick: () => {
     dialog.close();
-    restore(list[Number(choice.value)].text);
+    restore!(list[Number(choice.value)].text);
   } }, 'Bu hâle dön');
   const choice = h('select', { size: Math.min(8, Math.max(2, list.length)), 'aria-label': 'Sürümler', onchange: show }, ...list.map(({ time, text, kept }, i) =>
     h('option', { value: i }, `${i === 0 ? 'Şimdiki hâli' : when(time)}, ${countWords(text)} sözcük${kept ? ', elle kaydedildi' : ''}`)));
-  const dialog = h('dialog', { class: 'versions', onclose: () => dialog.remove() },
+  const dialog = h('dialog', { onclose: () => dialog.remove() },
     h('h2', {}, 'Geçmiş'),
     list.length > 0
       ? h('p', {}, 'Birini seç, altta görünür. Döndükten sonra Ctrl+Z ile vazgeçebilirsin.')
       : h('p', {}, 'Belge boş. Yazdıkça eski hâlleri burada birikir.'),
     list.length > 0 && choice,
     list.length > 0 && preview,
-    h('div', { class: 'actions' }, list.length > 0 && back, h('button', { type: 'button', onclick: () => dialog.close() }, 'Kapat')),
+    h('div', { class: 'actions' },
+      list.length > 0 && restore !== null && back,
+      list.length > 1 && h('button', { type: 'button', onclick: () => {
+        versions.clear();
+        dialog.close();
+      } }, 'Geçmişi sil'),
+      h('button', { type: 'button', onclick: () => dialog.close() }, 'Kapat')),
   );
   function show(): void {
     preview.textContent = list[Number(choice.value)].text;

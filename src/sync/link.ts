@@ -5,7 +5,9 @@ import { decodeMessage, encodeMessage } from './protocol.ts';
 export interface LinkEvents {
   /** `saved` değişmiş olabilir. */
   saved?(): void;
-  presence?(agent: number, text: string): void;
+  /** `user` sunucunun doğruladığı hesap adı, misafirde boş. */
+  presence?(agent: number, text: string, user: string): void;
+  access?(write: boolean): void;
 }
 
 /**
@@ -24,6 +26,7 @@ export class Link {
   /** Karşı taraftan gelen işlemler. Onda olduğu için yeniden kaydedilmesi beklenmez. */
   readonly #received: Vector = new Map();
   #presence = '';
+  #writable = true;
 
   constructor(doc: Doc, send: (bytes: Uint8Array<ArrayBuffer>) => void, events: LinkEvents = {}) {
     this.#doc = doc;
@@ -34,12 +37,21 @@ export class Link {
     });
   }
 
+  /** Sunucu yazmaya izin veriyor mu? */
+  get writable(): boolean {
+    return this.#writable;
+  }
+
   open(): void {
     this.#open = true;
+    this.#greet();
+    if (this.#presence) this.#sendPresence();
+  }
+
+  #greet(): void {
     const vector = this.#doc.vector();
     this.#sent = vector.get(this.#doc.agent) ?? 0;
     this.#send(encodeMessage({ kind: 'hello', vector }));
-    if (this.#presence) this.#sendPresence();
   }
 
   close(): void {
@@ -70,7 +82,7 @@ export class Link {
 
   /** Sunucu yokken ayrıldığını diğerlerine bu kopya haber verir. */
   farewell(): void {
-    if (this.#open) this.#send(encodeMessage({ kind: 'presence', agent: this.#doc.agent, text: '' }));
+    if (this.#open) this.#send(encodeMessage({ kind: 'presence', agent: this.#doc.agent, text: '', user: '' }));
   }
 
   receive(bytes: Uint8Array): void {
@@ -98,11 +110,19 @@ export class Link {
         this.#events.saved?.();
         break;
       case 'presence':
-        if (message.agent !== this.#doc.agent) this.#events.presence?.(message.agent, message.text);
+        if (message.agent !== this.#doc.agent) this.#events.presence?.(message.agent, message.text, message.user);
+        break;
+      case 'access':
+        if (message.write === this.#writable) break;
+        this.#writable = message.write;
+        // İzin geri geldiyse arada yazılanlar gönderilir.
+        if (message.write) this.#greet();
+        this.#events.access?.(message.write);
     }
   }
 
   #answer(vector: Vector): void {
+    if (!this.#writable) return;
     const update = this.#doc.encode(vector);
     if (update) this.#send(encodeMessage({ kind: 'update', update }));
   }
@@ -118,6 +138,6 @@ export class Link {
   }
 
   #sendPresence(): void {
-    this.#send(encodeMessage({ kind: 'presence', agent: this.#doc.agent, text: this.#presence }));
+    this.#send(encodeMessage({ kind: 'presence', agent: this.#doc.agent, text: this.#presence, user: '' }));
   }
 }

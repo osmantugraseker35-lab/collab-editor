@@ -1,12 +1,13 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { appendFile, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { crc32 } from 'node:zlib';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { Doc } from '../src/crdt/doc.ts';
 import { encodeOps } from '../src/crdt/update.ts';
-import { Log } from '../src/server/log.ts';
 import { startServer, type Server, type ServerOptions } from '../src/server/server.ts';
+import { Store } from '../src/server/store.ts';
 import { Link } from '../src/sync/link.ts';
 import { encodeMessage } from '../src/sync/protocol.ts';
 import { Random } from './random.ts';
@@ -24,7 +25,8 @@ afterEach(async () => {
   for (const client of clients) client.stop();
   for (const server of servers) await server.close();
   [servers, clients] = [[], []];
-  await rm(folder, { recursive: true });
+  // Ana süreci öldürülen işçiler veritabanını bir an daha açık tutar.
+  await rm(folder, { recursive: true, maxRetries: 20, retryDelay: 100 });
 });
 
 async function start(change: Partial<ServerOptions> = {}): Promise<Server> {
@@ -34,8 +36,12 @@ async function start(change: Partial<ServerOptions> = {}): Promise<Server> {
     folder,
     pages: folder,
     idleMs: 20,
+    tidyMs: 100,
     compactBytes: 1 << 20,
     documentBytes: 1 << 20,
+    register: true,
+    guests: true,
+    proxied: false,
     ...change,
   });
   servers.push(server);
@@ -46,27 +52,35 @@ async function start(change: Partial<ServerOptions> = {}): Promise<Server> {
 class Client {
   readonly doc = new Doc();
   readonly people = new Map<number, string>();
+  readonly users = new Map<number, string>();
   readonly reasons: string[] = [];
   readonly link: Link;
   #socket: WebSocket | null = null;
   #url: string;
+  #cookie: string;
   #stopped = false;
 
-  constructor(port: number, room = ROOM) {
+  constructor(port: number, room = ROOM, cookie = '') {
     this.#url = `ws://127.0.0.1:${port}/esitle/${room}`;
+    this.#cookie = cookie;
     this.link = new Link(this.doc, (bytes) => this.#socket!.send(bytes), {
-      presence: (agent, text) => (text ? this.people.set(agent, text) : this.people.delete(agent)),
+      presence: (agent, text, user) => {
+        if (text) this.people.set(agent, text);
+        else this.people.delete(agent);
+        this.users.set(agent, user);
+      },
     });
     this.#connect();
     clients.push(this);
   }
 
   #connect(): void {
-    const socket = new WebSocket(this.#url);
+    const socket = new WebSocket(this.#url, { headers: { cookie: this.#cookie } } as never);
     this.#socket = socket;
     socket.binaryType = 'arraybuffer';
     socket.onopen = () => this.link.open();
     socket.onmessage = ({ data }) => this.link.receive(new Uint8Array(data));
+    socket.onerror = () => {};
     socket.onclose = ({ reason }) => {
       if (reason) this.reasons.push(reason);
       this.link.close();
@@ -82,6 +96,22 @@ class Client {
     this.#stopped = true;
     this.#socket!.close();
   }
+}
+
+/** Belgenin diskteki hâli, sunucudan bağımsız okunur. */
+async function onDisk(room = ROOM): Promise<Doc> {
+  const store = new Store(folder);
+  const doc = new Doc();
+  for (const update of store.load(room)) doc.apply(update);
+  await store.close();
+  return doc;
+}
+
+/** `text` veri klasöründeki dosyalardan herhangi birinde geçiyor mu? */
+async function anywhere(text: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const name of await readdir(folder)) if ((await readFile(join(folder, name))).includes(text)) found.push(name);
+  return found;
 }
 
 const until = (check: () => void | Promise<void>) => vi.waitFor(check, { timeout: 8000, interval: 5 });
@@ -109,7 +139,6 @@ test('farklı belgeler karışmaz, geçersiz ada bağlanılmaz', async () => {
   a.doc.insert(0, 'a');
   b.doc.insert(0, 'b');
   await until(() => expect([a.link.saved, b.link.saved]).toEqual([true, true]));
-  expect((await readdir(folder)).sort()).toEqual(['birinci0.log', 'ikinci00.log']);
   for (const path of ['/esitle/..%2f..%2fgizli', '/esitle/kisa', '/baska']) {
     const failed = await new Promise((resolve) => {
       const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
@@ -120,54 +149,73 @@ test('farklı belgeler karışmaz, geçersiz ada bağlanılmaz', async () => {
   }
 });
 
-test('belge diskte kalır, yarım kalmış son kayıt atılır', async () => {
-  const first = await start();
-  const a = new Client(first.port);
-  a.doc.insert(0, 'kalıcı');
-  await until(() => expect(a.link.saved).toBe(true));
-  a.stop();
-  await first.close();
-  const path = join(folder, `${ROOM}.log`);
-  const { size } = await stat(path);
-  await appendFile(path, Buffer.from([200, 0, 0, 0, 1, 2, 3, 4, 5]));
+test('1.0 sürümünün günlükleri taşınır, yarım kalmış son kayıt atılır', async () => {
+  const doc = new Doc();
+  doc.insert(0, 'eski belge, silinecek');
+  const first = doc.encode()!;
+  const vector = doc.vector();
+  doc.delete(10, 11);
+  const frame = (update: Uint8Array) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32LE(update.length, 0);
+    head.writeUInt32LE(crc32(update), 4);
+    return Buffer.concat([head, update]);
+  };
+  const cut = Buffer.from([200, 0, 0, 0, 1, 2, 3, 4, 5]);
+  await writeFile(join(folder, `${ROOM}.log`), Buffer.concat([frame(first), frame(doc.encode(vector)!), cut]));
 
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-  const second = await start();
-  const b = new Client(second.port);
-  await until(() => expect(b.doc.toString()).toBe('kalıcı'));
-  expect((await stat(path)).size).toBe(size);
-  expect((await readFile(`${path}.kesilen`)).length).toBe(9);
+  const { port } = await start();
   expect(warn).toHaveBeenCalledOnce();
   warn.mockRestore();
-  b.doc.insert(6, ' metin');
-  await until(() => expect(b.link.saved).toBe(true));
+  const a = new Client(port);
+  await until(() => expect(a.doc.toString()).toBe('eski belge'));
+  a.doc.insert(10, ' yeni metin');
+  await until(() => expect(a.link.saved).toBe(true));
+  expect((await readdir(folder)).filter((name) => name.includes('.log'))).toEqual([`${ROOM}.log.kesilen`]);
+  expect(await anywhere('silinecek')).toEqual([]);
 });
 
-test('günlük büyüyünce özetlenir, metin ve sonraki yazmalar korunur', async () => {
-  const first = await start({ compactBytes: 4000 });
+test('kayıt büyüyünce özetlenir, metin ve sonraki yazmalar korunur', async () => {
+  const first = await start({ compactBytes: 4000, tidyMs: 60_000 });
   const a = new Client(first.port);
   const random = new Random(7);
-  const path = join(folder, `${ROOM}.log`);
-  let largest = 0;
-  let shrunk = 0;
+  const store = new Store(folder);
+  let rows = 0;
   for (let round = 0; round < 60; round++) {
     for (let i = 0; i < 10; i++) {
-      const at = random.below(a.doc.length + 1);
-      a.doc.insert(at, 'yaz');
+      a.doc.insert(random.below(a.doc.length + 1), 'yaz');
       if (a.doc.length > 100) a.doc.delete(random.below(a.doc.length - 40), 20);
     }
     await until(() => expect(a.link.saved).toBe(true));
-    const { size } = await stat(path).catch(() => ({ size: largest }));
-    if (size < largest) shrunk++;
-    largest = size;
+    rows = Math.max(rows, store.load(ROOM).length);
   }
-  expect(shrunk).toBeGreaterThan(0);
+  await store.close();
+  // Özetlenmese altmış turun her biri en az bir satır bırakırdı.
+  expect(rows).toBeGreaterThan(1);
+  expect(rows).toBeLessThan(400);
   const text = a.doc.toString();
   a.stop();
   await first.close();
+  expect((await onDisk()).toString()).toBe(text);
   const second = await start();
   const b = new Client(second.port);
   await until(() => expect(b.doc.toString()).toBe(text));
+});
+
+test('silinen metin veri klasöründeki hiçbir dosyada kalmaz', async () => {
+  const { port } = await start();
+  const [a, b] = [new Client(port), new Client(port)];
+  a.doc.insert(0, 'parola: gizli-parola-123 bitti');
+  await until(() => expect(b.doc.length).toBe(30));
+  await until(async () => expect(await anywhere('gizli-parola')).not.toEqual([]));
+  b.doc.delete(8, 16);
+  await until(async () => expect(await anywhere('gizli-parola')).toEqual([]));
+  const c = new Client(port);
+  await until(() => expect(c.doc.toString()).toBe('parola:  bitti'));
+  // Silinen yerin yanına yazmak ve silmeyi geri almak hâlâ çalışır.
+  a.doc.insert(8, 'yok');
+  await until(() => expect(c.doc.toString()).toBe('parola: yok bitti'));
 });
 
 test('bozuk ileti yalnızca göndereni düşürür', async () => {
@@ -189,17 +237,40 @@ test('bozuk ileti yalnızca göndereni düşürür', async () => {
   expect(good.reasons).toEqual([]);
 });
 
-test('boyut sınırını aşan belgeye yazılmaz ama okunur', async () => {
+test('boyut sınırını aşan belge uzatılamaz, kısaltılınca yeniden yazılır', async () => {
   const { port } = await start({ compactBytes: 100, documentBytes: 2000 });
   const a = new Client(port);
-  a.doc.insert(0, 'x'.repeat(3000));
+  a.doc.insert(0, 'x'.repeat(1500));
+  a.doc.insert(0, 'y'.repeat(1500));
   await until(() => expect(a.link.saved).toBe(true));
-  // Sınır özetlemeden sonra ölçülür.
   await new Promise((resolve) => setTimeout(resolve, 200));
   a.doc.insert(0, 'fazlası');
   await until(() => expect(a.reasons).toContain('belge boyut sınırını aştı'));
   const b = new Client(port);
-  await until(() => expect(b.doc.toString()).toBe('x'.repeat(3000)));
+  await until(() => expect(b.doc.length).toBe(3000));
+  a.doc.delete(0, 2000);
+  await until(() => expect(b.doc.toString()).toBe('x'.repeat(1007)));
+  await until(() => expect(a.link.saved).toBe(true));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  b.doc.insert(0, 'yeniden ');
+  await until(() => expect([b.link.saved, a.doc.length]).toEqual([true, 1015]));
+  expect(b.reasons).toEqual([]);
+});
+
+test('4 MB sınırı kalktı: çok yazılıp silinen belge küçük kalır, büyük belge yazılmaya devam eder', async () => {
+  const { port } = await start({ documentBytes: 32 << 20 });
+  const a = new Client(port);
+  const page = 'Bir sayfalık metin. '.repeat(5000);
+  for (let i = 0; i < 60; i++) {
+    a.doc.insert(0, page);
+    if (i < 10) a.doc.delete(0, page.length);
+    await until(() => expect(a.link.saved).toBe(true));
+  }
+  const b = new Client(port);
+  await until(() => expect(b.doc.length).toBe(50 * page.length));
+  b.doc.insert(0, 'son söz');
+  await until(() => expect([b.link.saved, a.doc.length]).toEqual([true, 50 * page.length + 7]));
+  expect([a.reasons, b.reasons]).toEqual([[], []]);
 });
 
 test('sayfalar dışındaki dosyalar okunamaz', async () => {
@@ -212,11 +283,11 @@ test('sayfalar dışındaki dosyalar okunamaz', async () => {
   expect((await fetch(`http://127.0.0.1:${port}/`, { method: 'POST' })).status).toBe(405);
 });
 
-test('süreç yazarken öldürülür: kaydedildi denen her şey diskte', { timeout: 40_000 }, async () => {
+test.each([1, 3])('%i süreç yazarken öldürülür: kaydedildi denen her şey diskte', { timeout: 40_000 }, async (processes) => {
   const main = join(import.meta.dirname, '../src/server/main.ts');
   let child: ChildProcess;
   const launch = async (port: number) => {
-    child = spawn(process.execPath, [main, '--port', String(port), '--veri', folder], { stdio: ['ignore', 'pipe', 'inherit'] });
+    child = spawn(process.execPath, [main, '--port', String(port), '--veri', folder, '--surec', String(processes)], { stdio: ['ignore', 'pipe', 'inherit'] });
     const line = await new Promise<string>((resolve) => child.stdout!.once('data', (data) => resolve(String(data))));
     return Number(new URL(line.trim()).port);
   };
@@ -240,11 +311,8 @@ test('süreç yazarken öldürülür: kaydedildi denen her şey diskte', { timeo
       }
       const saved = writers.map((writer) => writer.link.savedVector);
       await kill();
-      // Diskteki günlük tek başına, istemciler yeniden bağlanmadan önce okunur.
-      const { log, updates } = await Log.open(join(folder, `${ROOM}.log`));
-      await log.close();
-      const disk = new Doc();
-      for (const update of updates) disk.apply(update);
+      // Disk tek başına, istemciler yeniden bağlanmadan önce okunur.
+      const disk = await onDisk();
       for (const vector of saved) {
         for (const [agent, next] of vector) {
           expect(disk.vector().get(agent) ?? 0).toBeGreaterThanOrEqual(next);
@@ -262,4 +330,165 @@ test('süreç yazarken öldürülür: kaydedildi denen her şey diskte', { timeo
     for (const client of clients) client.stop();
     await kill();
   }
+});
+
+describe('hesaplar ve yetkiler', () => {
+  const PASSWORD = 'uzun bir parola';
+
+  function api(port: number, cookie = '') {
+    return async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+      const response = await fetch(`http://127.0.0.1:${port}/api/${path}`, {
+        method,
+        headers: { cookie, ...headers },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const cookies = response.headers.get('set-cookie') ?? '';
+      return { status: response.status, body: await response.json(), cookies, session: cookies.split(';')[0] };
+    };
+  }
+
+  async function register(port: number, name: string): Promise<string> {
+    const { status, session } = await api(port)('POST', 'kayit', { name, password: PASSWORD });
+    expect(status).toBe(200);
+    return session;
+  }
+
+  test('hesapla açılan belgeye yalnızca izin verilen girer, izin kalkınca çıkar', async () => {
+    const { port } = await start();
+    const [ayse, berk] = [await register(port, 'Ayşe'), await register(port, 'Berk')];
+    const owner = new Client(port, ROOM, ayse);
+    owner.doc.insert(0, 'özel');
+    owner.link.presence = '{}';
+    await until(() => expect(owner.link.saved).toBe(true));
+    const [friend, guest] = [new Client(port, ROOM, berk), new Client(port)];
+    await until(() => expect([friend.reasons[0], guest.reasons[0]]).toEqual(['izin yok', 'izin yok']));
+    expect([friend.doc.length, guest.doc.length]).toEqual([0, 0]);
+
+    // Üye okur, misafir hâlâ giremez.
+    const share = (link: string, members: unknown[]) => api(port, ayse)('PUT', `belge/${ROOM}`, { link, members });
+    expect((await share('none', [{ name: 'BERK', access: 'read' }])).status).toBe(200);
+    await until(() => expect(friend.doc.toString()).toBe('özel'));
+    expect([friend.link.writable, guest.doc.length]).toEqual([false, 0]);
+    await until(() => expect([...friend.users.values()]).toEqual(['Ayşe']));
+    friend.doc.insert(0, 'izinsiz ');
+    friend.raw(encodeMessage({ kind: 'update', update: friend.doc.encode(owner.doc.vector())! }));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(owner.doc.toString()).toBe('özel');
+
+    // Yazma izni gelince arada yazdığı da gider.
+    await share('read', [{ name: 'Berk', access: 'write' }]);
+    await until(() => expect(owner.doc.toString()).toBe('izinsiz özel'));
+    await until(() => expect(guest.doc.toString()).toBe('izinsiz özel'));
+    expect(guest.link.writable).toBe(false);
+
+    await share('none', []);
+    const count = friend.reasons.length;
+    await until(() => expect(friend.reasons.length).toBeGreaterThan(count));
+    owner.doc.insert(0, 'yine ');
+    await until(() => expect(owner.link.saved).toBe(true));
+    expect([friend.doc.toString(), guest.doc.toString()]).toEqual(['izinsiz özel', 'izinsiz özel']);
+  });
+
+  test('paylaşımı ve silmeyi yalnızca sahibi yapar, silinen adres yeniden açılmaz', async () => {
+    const { port } = await start();
+    const [ayse, berk] = [await register(port, 'Ayşe'), await register(port, 'Berk')];
+    const owner = new Client(port, ROOM, ayse);
+    owner.doc.insert(0, 'silinecek-belge');
+    await until(() => expect(owner.link.saved).toBe(true));
+    const open = { link: 'write', members: [] };
+    expect((await api(port)('PUT', `belge/${ROOM}`, open)).status).toBe(401);
+    expect((await api(port, berk)('PUT', `belge/${ROOM}`, open)).status).toBe(403);
+    expect((await api(port, berk)('DELETE', `belge/${ROOM}`)).status).toBe(403);
+    expect((await api(port, berk)('GET', `belge/${ROOM}`)).body).toMatchObject({ access: 'none', owner: null, members: [] });
+    expect((await api(port, ayse)('PUT', `belge/${ROOM}`, { link: 'none', members: [{ name: 'yok', access: 'read' }] })).body.error).toContain('yok');
+    await until(async () => expect((await api(port, ayse)('GET', 'belgeler')).body).toMatchObject([{ room: ROOM, title: 'silinecek-belge', access: 'write' }]));
+
+    expect((await api(port, ayse)('DELETE', `belge/${ROOM}`)).status).toBe(200);
+    await until(() => expect(owner.reasons).toContain('belge silindi'));
+    await until(async () => expect(await anywhere('silinecek-belge')).toEqual([]));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect((await onDisk()).length).toBe(0);
+    expect((await api(port, ayse)('GET', 'belgeler')).body).toEqual([]);
+  });
+
+  test('misafir belgesini adresi bilen herkes yazar, misafir kapalıysa açılamaz', async () => {
+    const first = await start();
+    const [a, b] = [new Client(first.port), new Client(first.port)];
+    a.doc.insert(0, 'ortak');
+    await until(() => expect([b.doc.toString(), b.link.writable]).toEqual(['ortak', true]));
+    const closed = await start({ guests: false, register: false });
+    const c = new Client(closed.port, 'yenibelge');
+    await until(() => expect(c.reasons).toContain('izin yok'));
+    const old = new Client(closed.port);
+    await until(() => expect(old.doc.toString()).toBe('ortak'));
+    expect((await api(closed.port)('POST', 'kayit', { name: 'Can', password: PASSWORD })).status).toBe(403);
+  });
+
+  test('giriş, çıkış, parola değiştirme', async () => {
+    const { port } = await start();
+    const phone = await register(port, 'Işık');
+    const post = (path: string, body: unknown, cookie = '', headers = {}) => api(port, cookie)('POST', path, body, headers);
+    expect((await post('kayit', { name: 'IŞIK', password: PASSWORD })).status).toBe(409);
+    expect((await post('kayit', { name: 'kısa', password: '1234567' })).status).toBe(400);
+    const { session: laptop, cookies } = await post('giris', { name: 'ışık', password: PASSWORD });
+    expect(cookies).toMatch(/HttpOnly; SameSite=Strict/);
+    expect((await api(port, laptop)('GET', 'ben')).body).toEqual({ name: 'Işık', register: true });
+    // Başka sitedeki bir sayfanın isteği çerez gelse de işlenmez.
+    expect((await post('cikis', {}, laptop, { origin: 'https://baska.example' })).status).toBe(403);
+
+    const changed = await post('parola', { current: PASSWORD, next: 'yeni uzun parola' }, laptop);
+    expect(changed.status).toBe(200);
+    const names = await Promise.all([phone, laptop, changed.session].map(async (cookie) => (await api(port, cookie)('GET', 'ben')).body.name));
+    expect(names).toEqual([null, null, 'Işık']);
+    await post('cikis', {}, changed.session);
+    expect((await api(port, changed.session)('GET', 'ben')).body.name).toBe(null);
+    expect(await anywhere(PASSWORD)).toEqual([]);
+
+    const tries = await Promise.all(Array.from({ length: 8 }, () => post('giris', { name: 'Işık', password: 'yanlış parola' })));
+    expect(tries.map(({ status }) => status).sort()).toEqual([401, 401, 401, 401, 401, 429, 429, 429]);
+    expect((await post('giris', { name: 'Işık', password: 'yeni uzun parola' })).status).toBe(429);
+  });
+});
+
+describe('aynı klasörde birden çok sunucu', () => {
+  test('yazılanlar ve imleçler sunucular arasında geçer, silinen metin ikisinden de çıkar', async () => {
+    const [one, two] = [await start(), await start()];
+    const [a, b] = [new Client(one.port), new Client(two.port)];
+    a.link.presence = 'ayşe';
+    b.link.presence = 'berk';
+    const random = new Random(11);
+    for (let i = 0; i < 300; i++) {
+      const { doc } = random.pick([a, b]);
+      if (doc.length > 60 && random.chance(0.4)) doc.delete(random.below(doc.length - 20), 15);
+      else doc.insert(random.below(doc.length + 1), 'gizli söz ');
+      if (i % 5 === 0) await new Promise((resolve) => setTimeout(resolve, 3));
+    }
+    await until(() => expect([a.link.saved, b.link.saved, a.doc.toString()]).toEqual([true, true, b.doc.toString()]));
+    await until(() => expect([[...a.people.values()], [...b.people.values()]]).toEqual([['berk'], ['ayşe']]));
+    a.doc.delete(0, a.doc.length);
+    a.doc.insert(0, 'temiz');
+    await until(() => expect(b.doc.toString()).toBe('temiz'));
+    await until(async () => expect(await anywhere('gizli')).toEqual([]));
+    b.stop();
+    await until(() => expect(a.people.size).toBe(0));
+    expect((await onDisk()).toString()).toBe('temiz');
+  });
+
+  test('bir sunucuda kalkan izin ötekinde de kalkar', async () => {
+    const [one, two] = [await start(), await start()];
+    const post = (body: unknown) => fetch(`http://127.0.0.1:${one.port}/api/kayit`, { method: 'POST', body: JSON.stringify(body) });
+    const cookie = (await post({ name: 'Ayşe', password: 'uzun bir parola' })).headers.get('set-cookie')!.split(';')[0];
+    const owner = new Client(one.port, ROOM, cookie);
+    owner.doc.insert(0, 'metin');
+    await until(() => expect(owner.link.saved).toBe(true));
+    const share = (link: string) =>
+      fetch(`http://127.0.0.1:${one.port}/api/belge/${ROOM}`, { method: 'PUT', headers: { cookie }, body: JSON.stringify({ link, members: [] }) });
+    await share('read');
+    const guest = new Client(two.port);
+    await until(() => expect(guest.doc.toString()).toBe('metin'));
+    const before = guest.reasons.length;
+    await share('none');
+    await until(() => expect(guest.reasons.length).toBeGreaterThan(before));
+    expect(guest.reasons.at(-1)).toBe('izin yok');
+  });
 });

@@ -58,6 +58,8 @@ export class FakeCable {
     if (this.#connection) return;
     const down = { last: 0 };
     const connection: Connection = {
+      write: true,
+      user: '',
       send: (bytes) =>
         this.#network.deliver(down, () => this.#connection === connection, () => this.link.receive(bytes)),
       reject: () => this.disconnect(),

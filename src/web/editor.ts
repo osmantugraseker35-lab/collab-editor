@@ -1,5 +1,5 @@
 import { defaultKeymap } from '@codemirror/commands';
-import { Annotation, EditorState, StateEffect, type Extension, type Range } from '@codemirror/state';
+import { Annotation, Compartment, EditorState, StateEffect, type Extension, type Range } from '@codemirror/state';
 import {
   Decoration,
   EditorView,
@@ -42,6 +42,7 @@ class Editor {
   readonly history: History;
   readonly #doc: Doc;
   readonly #unsubscribe: () => void;
+  readonly #lock = new Compartment();
   #typing = false;
 
   constructor(options: EditorOptions) {
@@ -49,7 +50,7 @@ class Editor {
     this.#doc = doc;
     this.history = new History(doc);
     const move = (work: () => boolean) => () => {
-      work.call(this.history);
+      if (!this.view.state.readOnly) work.call(this.history);
       return true;
     };
     const undo = move(this.history.undo);
@@ -76,6 +77,7 @@ class Editor {
         }
       }),
       cursors(doc, options.people),
+      this.#lock.of(EditorState.readOnly.of(false)),
     ];
     this.view = new EditorView({ parent: options.parent, state: EditorState.create({ doc: doc.toString(), extensions }) });
     this.#unsubscribe = doc.subscribe((change) => {
@@ -85,6 +87,10 @@ class Editor {
 
   refreshPeople(): void {
     this.view.dispatch({ effects: peopleChanged.of(null) });
+  }
+
+  set readOnly(value: boolean) {
+    if (value !== this.view.state.readOnly) this.view.dispatch({ effects: this.#lock.reconfigure(EditorState.readOnly.of(value)) });
   }
 
   destroy(): void {

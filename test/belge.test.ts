@@ -89,6 +89,60 @@ test('art arda yazılan ve silinen harfler tek işlem olarak saklanır', () => {
   ]);
 });
 
+describe('silineni unutan belge', () => {
+  const contains = (bytes: Uint8Array, text: string) => Buffer.from(bytes).includes(text);
+
+  test('silinen metin güncellemede yer almaz, geri kalan yerinde durur', () => {
+    const [a, server] = [new Doc(1), new Doc(2)];
+    server.forget = true;
+    a.insert(0, 'parolam gizli123, saklama');
+    server.apply(a.encode()!);
+    const before = server.vector();
+    a.delete(8, 8);
+    server.apply(a.encode(before)!);
+    expect(server.forgotten).toBe(8);
+    expect(contains(a.encode()!, 'gizli123')).toBe(true);
+    expect(contains(server.encode()!, 'gizli')).toBe(false);
+
+    const fresh = new Doc(3);
+    fresh.apply(server.encode()!);
+    fresh.insert(8, 'yok');
+    sync(a, fresh, server);
+    for (const doc of [a, fresh, server]) {
+      doc.check();
+      expect(doc.toString()).toBe('parolam yok, saklama');
+    }
+    expect([fresh.forgotten, server.encode()]).toEqual([0, expect.any(Uint8Array)]);
+  });
+
+  test('çok silinen belgenin kaydı küçük kalır', () => {
+    const doc = new Doc(1);
+    doc.forget = true;
+    for (let i = 0; i < 200; i++) {
+      doc.insert(0, 'bir paragraflık metin '.repeat(20));
+      doc.delete(0, doc.length);
+    }
+    doc.insert(0, 'son');
+    expect(doc.encode()!.length).toBeLessThan(4000);
+    doc.check();
+  });
+
+  test('metni atılmış silme geri alınmaz, ötekiler alınır', () => {
+    const doc = new Doc(1);
+    const history = new History(doc, 0);
+    doc.insert(0, 'abcdef');
+    doc.forget = true;
+    doc.delete(0, 3);
+    doc.forget = false;
+    doc.delete(0, 2);
+    history.undo();
+    expect(doc.toString()).toBe('def');
+    history.undo();
+    expect(doc.toString()).toBe('');
+    doc.check();
+  });
+});
+
 test('emoji ikiye bölünmez', () => {
   const doc = new Doc(1);
   doc.insert(0, 'a👋b');

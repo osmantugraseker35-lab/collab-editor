@@ -13,6 +13,8 @@ export interface InsertOp {
   readonly agent: number;
   readonly seq: number;
   readonly text: string;
+  /** Silinmiş ve metni atılmış karakter sayısı. Varsa `text` boştur. */
+  readonly gone?: number;
   readonly left: Id | null;
   readonly right: Id | null;
 }
@@ -28,11 +30,15 @@ export interface DeleteOp {
 
 export type Op = InsertOp | DeleteOp;
 
-const VERSION = 1;
+/** İkinci sürüm metni atılmış eklemeleri tanır. İçinde yoksa birinci sürüm yazılır. */
+const VERSIONS = [1, 2];
 const DELETE = 1;
 const BACKWARD = 2;
 const HAS_LEFT = 2;
 const HAS_RIGHT = 4;
+const GONE = 8;
+/** Konumlar yazarların toplamıdır, toplam da 2^53'ün altında kalmalı. */
+const SEQ_LIMIT = 2 ** 44;
 
 /**
  * Güncelleme: sürüm, yazar tablosu, sonra yazar başına art arda işlemler. İşlemlerin sıra numarası
@@ -41,6 +47,7 @@ const HAS_RIGHT = 4;
 export function encodeOps(sections: Op[][]): Uint8Array<ArrayBuffer> {
   const agents = new Map<number, number>();
   const body = new Writer();
+  let version = VERSIONS[0];
   const agent = (name: number) => {
     let index = agents.get(name);
     if (index === undefined) agents.set(name, (index = agents.size));
@@ -60,15 +67,20 @@ export function encodeOps(sections: Op[][]): Uint8Array<ArrayBuffer> {
         id(op.target);
         body.number(op.length);
       } else {
-        body.number((op.left ? HAS_LEFT : 0) | (op.right ? HAS_RIGHT : 0));
+        body.number((op.left ? HAS_LEFT : 0) | (op.right ? HAS_RIGHT : 0) | (op.gone ? GONE : 0));
         if (op.left) id(op.left);
         if (op.right) id(op.right);
-        body.text(op.text);
+        if (op.gone) {
+          body.number(op.gone);
+          version = VERSIONS[1];
+        } else {
+          body.text(op.text);
+        }
       }
     }
   }
   const head = new Writer();
-  head.number(VERSION);
+  head.number(version);
   head.number(agents.size);
   for (const name of agents.keys()) head.number(name);
   head.bytes(body.finish());
@@ -77,7 +89,7 @@ export function encodeOps(sections: Op[][]): Uint8Array<ArrayBuffer> {
 
 export function decodeOps(bytes: Uint8Array): Op[] {
   const reader = new Reader(bytes);
-  if (reader.number() !== VERSION) throw new FormatError('bilinmeyen sürüm');
+  if (!VERSIONS.includes(reader.number())) throw new FormatError('bilinmeyen sürüm');
   const agents: number[] = [];
   for (let left = reader.number(); left > 0; left--) agents.push(reader.number());
   if (new Set(agents).size !== agents.length) throw new FormatError('yazar tablosunda tekrar var');
@@ -105,13 +117,14 @@ export function decodeOps(bytes: Uint8Array): Op[] {
       } else {
         const left = head & HAS_LEFT ? id() : null;
         const right = head & HAS_RIGHT ? id() : null;
-        const text = reader.text();
-        length = text.length;
+        const gone = head & GONE ? reader.number() : undefined;
+        const text = gone === undefined ? reader.text() : '';
+        length = gone ?? text.length;
         if (length === 0) throw new FormatError('boş ekleme');
-        ops.push({ kind: 'insert', agent: author, seq, text, left, right });
+        ops.push({ kind: 'insert', agent: author, seq, text, gone, left, right });
       }
       seq += length;
-      if (!Number.isSafeInteger(seq)) throw new FormatError('sıra numarası çok büyük');
+      if (seq > SEQ_LIMIT) throw new FormatError('sıra numarası çok büyük');
     }
   }
   return ops;
