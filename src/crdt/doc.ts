@@ -80,9 +80,12 @@ export class Doc {
   }
 
   toString(): string {
-    const parts: string[] = [];
-    for (const span of this.#sequence) if (!span.deleted) parts.push(span.text);
-    return parts.join('');
+    return [...this.pieces()].join('');
+  }
+
+  /** Görünen metin sırayla, parça parça. Yalnızca başı gereken bütün metni birleştirmesin. */
+  *pieces(): Generator<string> {
+    for (const span of this.#sequence) if (!span.deleted) yield span.text;
   }
 
   subscribe(listener: (change: Change) => void): () => void {

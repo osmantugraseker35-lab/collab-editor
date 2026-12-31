@@ -14,6 +14,7 @@ import {
 import type { Anchor, Change, Doc } from '../crdt/doc.ts';
 import { History } from '../crdt/history.ts';
 import { ink } from './dom.ts';
+import { countWords } from './versions.ts';
 
 export interface Person {
   readonly name: string;
@@ -44,6 +45,8 @@ class Editor {
   readonly #unsubscribe: () => void;
   readonly #lock = new Compartment();
   #typing = false;
+  /** Belgedeki sözcük sayısı. Her değişiklikte yalnızca değişen satırlar yeniden sayılır. */
+  words: number;
 
   constructor(options: EditorOptions) {
     const { doc } = options;
@@ -69,6 +72,7 @@ class Editor {
         ...defaultKeymap,
       ]),
       EditorView.updateListener.of((update) => {
+        if (update.docChanged) this.words += wordChange(update);
         if (update.docChanged) this.#type(update);
         else if (update.selectionSet) this.history.separate();
         if (update.docChanged || update.selectionSet || update.focusChanged) {
@@ -79,7 +83,9 @@ class Editor {
       cursors(doc, options.people),
       this.#lock.of(EditorState.readOnly.of(false)),
     ];
-    this.view = new EditorView({ parent: options.parent, state: EditorState.create({ doc: doc.toString(), extensions }) });
+    const text = doc.toString();
+    this.words = countWords(text);
+    this.view = new EditorView({ parent: options.parent, state: EditorState.create({ doc: text, extensions }) });
     this.#unsubscribe = doc.subscribe((change) => {
       if (!this.#typing) this.#show(change);
     });
@@ -133,6 +139,16 @@ class Editor {
         : []),
     );
   }
+}
+
+/** Sözcük satır sonunu aşmaz, değişikliklerin düştüğü satırların dışındaki sayı aynı kalır. */
+function wordChange({ changes, startState, state }: ViewUpdate): number {
+  let [fromA, toA, fromB, toB] = [Infinity, 0, Infinity, 0];
+  changes.iterChangedRanges((a, b, c, d) => {
+    [fromA, toA, fromB, toB] = [Math.min(fromA, a), Math.max(toA, b), Math.min(fromB, c), Math.max(toB, d)];
+  });
+  const count = ({ doc }: EditorState, from: number, to: number) => countWords(doc.sliceString(doc.lineAt(from).from, doc.lineAt(to).to));
+  return count(state, fromB, toB) - count(startState, fromA, toA);
 }
 
 export function openEditor(options: EditorOptions): Editor {

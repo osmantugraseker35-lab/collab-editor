@@ -1,12 +1,12 @@
 import { Doc, type Anchor } from '../crdt/doc.ts';
 import { split } from '../sync/protocol.ts';
 import { Link } from '../sync/link.ts';
-import { titleOf } from '../sync/title.ts';
+import { titleFrom } from '../sync/title.ts';
 import { accountName, login, openSharing, SERVERLESS } from './account.ts';
 import { h, ink } from './dom.ts';
 import { difference, openEditor, type Person } from './editor.ts';
 import { LocalCopy, remember } from './storage.ts';
-import { countWords, openVersions, Versions } from './versions.ts';
+import { openVersions, Versions } from './versions.ts';
 
 const NAME = 'ad';
 const RETRY_MS = 500;
@@ -44,7 +44,7 @@ export async function openPage(main: HTMLElement, room: string, actions: PageAct
     console.warn('yerel kopya açılamadı', error);
   }
   if (start && doc.length === 0) doc.insert(0, start);
-  remember(room, doc.toString());
+  remember(room, titleFrom(doc.pieces()));
   const versions = new Versions(room, doc);
 
   const people = new Map<number, Person>();
@@ -143,8 +143,8 @@ export async function openPage(main: HTMLElement, room: string, actions: PageAct
     paper.hidden = empty;
     status.hidden = empty;
     if (status.textContent !== text) status.textContent = text;
-    words.textContent = `${countWords(doc.toString())} sözcük`;
-    document.title = titleOf(doc.toString()) || 'Boş belge';
+    words.textContent = `${editor.words} sözcük`;
+    document.title = titleFrom(doc.pieces()) || 'Boş belge';
     others.replaceChildren(...[...people].map(([agent, person]) => h('span', { class: `person ${ink(agent)}` }, person.name)));
   }
 
@@ -193,7 +193,7 @@ export async function openPage(main: HTMLElement, room: string, actions: PageAct
 
   function download(): void {
     const url = URL.createObjectURL(new Blob([doc.toString()], { type: 'text/plain' }));
-    h('a', { href: url, download: `${(titleOf(doc.toString()) || 'belge').replaceAll(/[\\/:*?"<>|]/g, '').slice(0, 60).trim() || 'belge'}.txt` }).click();
+    h('a', { href: url, download: `${(titleFrom(doc.pieces()) || 'belge').replaceAll(/[\\/:*?"<>|]/g, '').slice(0, 60).trim() || 'belge'}.txt` }).click();
     setTimeout(() => URL.revokeObjectURL(url));
   }
 

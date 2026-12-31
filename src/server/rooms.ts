@@ -1,4 +1,4 @@
-import { titleOf } from '../sync/title.ts';
+import { titleFrom } from '../sync/title.ts';
 import { Room, type Connection } from '../sync/room.ts';
 import type { Accounts, User } from './accounts.ts';
 import { Presence } from './presence.ts';
@@ -181,7 +181,7 @@ export class Rooms {
   #schedule(name: string, open: Open): void {
     open.naming ??= setTimeout(() => {
       open.naming = undefined;
-      this.#store.title(name, titleOf(open.room.doc.toString())).catch((error) => console.error(`${name}: başlık yazılamadı`, error));
+      this.#store.title(name, titleFrom(open.room.doc.pieces())).catch((error) => console.error(`${name}: başlık yazılamadı`, error));
     }, TITLE_MS);
     open.tidy ??= setTimeout(() => void this.#tidy(name, open), this.#options.tidyMs);
   }
@@ -206,7 +206,7 @@ export class Rooms {
       const data = doc.encode();
       forgotten = doc.forgotten;
       open.base = open.size = data?.length ?? 0;
-      return { data, title: titleOf(doc.toString()) };
+      return { data, title: titleFrom(doc.pieces()) };
     });
     open.clean = forgotten;
     this.#measure(open, open.base);
@@ -235,6 +235,6 @@ export class Rooms {
     if (open.room.size > 0 || this.#rooms.get(name) !== open) return;
     this.#stop(open);
     this.#rooms.delete(name);
-    if (open.naming) await this.#store.title(name, titleOf(open.room.doc.toString())).catch(() => {});
+    if (open.naming) await this.#store.title(name, titleFrom(open.room.doc.pieces())).catch(() => {});
   }
 }

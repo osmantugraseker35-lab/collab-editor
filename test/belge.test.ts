@@ -4,6 +4,7 @@ import { Doc } from '../src/crdt/doc.ts';
 import { History } from '../src/crdt/history.ts';
 import { covers, decodeOps, decodeVector, encodeOps, encodeVector } from '../src/crdt/update.ts';
 import { Random } from './random.ts';
+import { titleFrom, titleOf } from '../src/sync/title.ts';
 
 function sync(...docs: Doc[]): void {
   for (const from of docs) {
@@ -290,4 +291,10 @@ describe('biçim', () => {
     }
     expect(rejected).toBeGreaterThan(1000);
   });
+});
+
+test('başlık parçalardan, bütün metinden çıkanla aynı bulunur', () => {
+  for (const pieces of [[], ['  \n', '\n Liste', ' başı\nsüt'], ['a'.repeat(50), 'b'.repeat(50)], [' ', 'tek satır ']]) {
+    expect(titleFrom(pieces)).toBe(titleOf(pieces.join('')));
+  }
 });

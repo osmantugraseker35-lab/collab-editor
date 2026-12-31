@@ -1,6 +1,6 @@
 import { Doc } from '../crdt/doc.ts';
 import type { Vector } from '../crdt/update.ts';
-import { titleOf } from '../sync/title.ts';
+import { titleFrom } from '../sync/title.ts';
 import { dropVersions } from './versions.ts';
 
 const COMPACT_AFTER = 50;
@@ -21,8 +21,8 @@ export function documents(): Recent[] {
   }
 }
 
-export function remember(room: string, text: string): void {
-  const list = [{ room, title: titleOf(text) }, ...documents().filter((item) => item.room !== room)];
+export function remember(room: string, title: string): void {
+  const list = [{ room, title }, ...documents().filter((item) => item.room !== room)];
   try {
     localStorage.setItem(LIST, JSON.stringify(list.slice(0, LIST_LIMIT)));
   } catch {
@@ -104,7 +104,7 @@ export class LocalCopy {
     if (!update) return;
     this.#written = this.#doc.vector();
     this.#database.transaction('updates', 'readwrite').objectStore('updates').add({ room: this.#room, update });
-    remember(this.#room, this.#doc.toString());
+    remember(this.#room, titleFrom(this.#doc.pieces()));
   }
 
   close(): void {
