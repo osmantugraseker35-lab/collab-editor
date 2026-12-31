@@ -104,7 +104,11 @@ export class Rooms {
 
   async close(): Promise<void> {
     clearInterval(this.#sweep);
-    for (const visitor of this.#visitors.keys()) visitor.reject('sunucu yeniden başlıyor', CLOSED.restart);
+    // Odadan çıkarılmazsa `#drop` içeride biri var sanıp zamanlayıcıları ve bekleyen başlığı bırakır.
+    for (const [visitor, name] of this.#visitors) {
+      visitor.reject('sunucu yeniden başlıyor', CLOSED.restart);
+      this.#rooms.get(name)?.room.leave(visitor);
+    }
     this.#visitors.clear();
     await Promise.all([...this.#rooms].map(([name, open]) => this.#drop(name, open)));
     await this.#presence.close();

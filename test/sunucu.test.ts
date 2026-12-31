@@ -176,7 +176,19 @@ test('1.0 sürümünün günlükleri taşınır, yarım kalmış son kayıt atı
   expect(await anywhere('silinecek')).toEqual([]);
 });
 
-test('kayıt büyüyünce özetlenir, metin ve sonraki yazmalar korunur', async () => {
+test('sunucu kapanırken bekleyen başlık yazılır', async () => {
+  const server = await start({ tidyMs: 60_000 });
+  const a = new Client(server.port);
+  a.doc.insert(0, 'Toplantı notları');
+  await until(() => expect(a.link.saved).toBe(true));
+  await server.close();
+  const store = new Store(folder);
+  expect(store.db.sql.prepare('SELECT title FROM documents').get()!.title).toBe('Toplantı notları');
+  await store.close();
+});
+
+// Windows'ta her `fsync` pahalı, altmış tur varsayılan süreye sığmıyor.
+test('kayıt büyüyünce özetlenir, metin ve sonraki yazmalar korunur', { timeout: 60_000 }, async () => {
   const first = await start({ compactBytes: 4000, tidyMs: 60_000 });
   const a = new Client(first.port);
   const random = new Random(7);
