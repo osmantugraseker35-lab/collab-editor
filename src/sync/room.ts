@@ -95,10 +95,9 @@ export class Room {
       this.doc.apply(update);
     } finally {
       const accepted = this.doc.encode(before);
-      if (accepted) {
-        this.#broadcast(encodeMessage({ kind: 'update', update: accepted }), connection);
-        this.#confirm(connection, accepted);
-      }
+      if (accepted) this.#broadcast(encodeMessage({ kind: 'update', update: accepted }), connection);
+      // Yeni bir şey çıkmasa da onay gider: aynı işlemi daha önce bir başkası getirmiş olabilir.
+      this.#confirm(connection, accepted);
     }
     if (this.doc.pending > PENDING_LIMIT) throw new FormatError('çok fazla eksik işlem');
   }
