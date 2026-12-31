@@ -1,16 +1,18 @@
-# beraber (Collab Editor)
+# Collab Editor
+
+A plain-text editor where several people write the same text at once, even when the connection drops.
+
+**[Open in the browser](https://osmantugraseker35-lab.github.io/collab-editor/?lang=en)** · **[Download for Windows](https://github.com/osmantugraseker35-lab/collab-editor/releases/latest/download/collab-editor.exe)**
+
+English · [Türkçe](#türkçe)
+
+![Collab Editor](docs/screenshot-en.webp)
 
 [![Tests and deploy](https://github.com/osmantugraseker35-lab/collab-editor/actions/workflows/ci.yml/badge.svg)](https://github.com/osmantugraseker35-lab/collab-editor/actions/workflows/ci.yml)
 
-A plain-text editor where several people write the same text at once. You keep writing when the connection drops; when it returns, everyone's changes are merged and all copies reach the same text.
+A plain-text editor where several people write the same text at once. You keep writing when the connection drops; when it returns, everyone's changes are merged and all copies reach the same text. In Turkish the app is called beraber.
 
-The merging is done by a CRDT written from scratch in this repository, not by a library.
-
-**[Try it in the browser](https://osmantugraseker35-lab.github.io/collab-editor/)**. In the three-person demo you can cut each connection and watch the result.
-
-![Network experiment with three copies](docs/deney.jpg)
-
-*[Türkçesi aşağıda.](#türkçe)*
+The merging is done by a CRDT written from scratch in this repository, not by a library. In the three-person demo in the browser you can cut each connection and watch the result.
 
 ## Download (Windows)
 
@@ -22,7 +24,7 @@ To write together, press "Share" in a document, choose whether the other person 
 - No port is opened until you press "Share". Windows Firewall may then ask; allow it for the network you are on.
 - Traffic is encrypted with TLS. The guest accepts only the certificate whose fingerprint is in the code. Anyone with the code can join, so mind whom you give it to.
 - "Stop sharing" disconnects everyone and the old code stops working. Sharing survives a restart; if the computer's network address changed you need a new code.
-- While the host is closed the guest can keep writing; the changes merge on reconnect.
+- While the host is closed the guest can keep writing; the changes merge on reconnect. A shared document syncs only while the host's program is open.
 
 The exe is unsigned, so Windows may warn on first start ("More info" > "Run anyway"). It needs WebView2, which Windows 11 includes. On start it checks GitHub once for an update.
 
@@ -56,11 +58,11 @@ This serves `http://127.0.0.1:8080`. "New document" makes a random address. "His
 | `--misafir` | `MISAFIR` | `acik` | `kapali` disables new documents without an account |
 | `--vekil` | `VEKIL=1` | off | trust `X-Forwarded-For` and `X-Forwarded-Proto` from a reverse proxy |
 
-The live page above has no server or accounts: the demo runs inside the page, and documents sync only between tabs of one browser.
+The live page has no server or accounts: the demo runs inside the page, and documents sync only between tabs of one browser.
 
 ## Accounts and permissions
 
-A document made with an account is open only to its owner, who can add other accounts as readers or writers, or let anyone with the link read or write. A document made without an account is open to anyone with the link. Permission changes apply to open connections at once.
+A document made with an account is open only to its owner, who can add other accounts as readers or writers from the "Share" window, or let anyone with the link read or write. A document made without an account is open to anyone with the link. Permission changes apply to open connections at once.
 
 Passwords are stored with scrypt, and repeated wrong sign-ins are refused for a while. There is no password reset on the page; the administrator does it:
 
@@ -71,32 +73,63 @@ npm run kullanici -- parola <name>
 npm run kullanici -- sil <name>
 ```
 
-`ekle` (add) and `parola` (reset) print a temporary password. `sil` (delete) asks for `--evet` if the account owns documents, and deletes them too. These commands print Turkish.
+`ekle` (add) and `parola` (reset) print a temporary password. `sil` (delete) asks for `--evet` if the account owns documents, and deletes them too. If the server uses another folder, give `--veri` to the command as well. They can be used while the server runs. These commands print Turkish.
 
-## Storage and limits
+## More than one process
 
-- Text, titles and names are written to SQLite encrypted with AES-256-GCM. The key comes from `BERABER_DB_KEY`, or from the `anahtar` file in the data folder. Without it nothing can be read, so back it up. Whoever copies the whole folder can read it unless you use the variable. An old database is encrypted on first start.
-- The server does not keep deleted text, only its length; it leaves the database within a minute.
-- "Saved" appears after the update reached the disk with `fsync`.
-- `--surec N` runs several processes on one port over the same data folder, on one machine.
-- A bad or oversized message closes only the connection that sent it. Changes waiting for earlier ones are held per connection and dropped when it closes.
-- A record that cannot be read is set aside, never overwritten, and the program says so. An invitation code opens its own copy; it never opens one of your documents.
-- While sharing, a connection has ten seconds to present its key and one address gets a limited number of connections.
-- There is no default size limit. With 20 MB of text in Firefox a document opens in 1.3 to 1.8 s. On a public server set `--sinir`.
-- The server does not do TLS. To expose it, put a reverse proxy in front and pass `--vekil`.
-- Plain text only. Deleted text can remain in backups and in other people's browsers. Author colours are not signed.
+`npm start -- --surec 4` runs four processes on one port and replaces one that dies. Servers started separately can share the same `--veri` folder too. The processes pass updates and cursors to each other through the SQLite files in that folder.
+
+## Deleted text
+
+The server does not keep deleted text, only its length. Text that was written and then deleted leaves the document record and the database files within a minute.
+
+## Encryption on disk
+
+Document text, titles, account and cursor names are written to SQLite encrypted with AES-256-GCM. The key comes from the `BERABER_DB_KEY` environment variable, or from the `anahtar` file in the data folder. If the key is lost the records cannot be opened, so back it up too. Since the key file sits next to the data, whoever takes the whole folder can read it; if you do not want that, use `BERABER_DB_KEY`. An old database is encrypted on first start.
+
+## Size limit
+
+There is no default limit on document size; in practice memory and disk decide. A large document is carried in pieces over the network and in the database. Measured in Firefox with 20 MB of text: the document opens in 1.3 to 1.8 seconds and a typed letter appears within 17 ms. Larger ones were not tried in a browser.
+
+On a public server set `--sinir`, or someone with write permission can fill the server's memory. A document at the limit can be read and shortened; writing continues once it is shorter.
+
+## Broken and excessive data
+
+A bad or oversized message closes only the connection that sent it. Changes waiting for earlier ones are held per connection and dropped when it closes. A record that cannot be read is set aside, never overwritten, and the program says so. An invitation code opens its own copy; it cannot open one of your documents. While sharing, a connection has ten seconds to present its key and one address gets a limited number of connections.
+
+## Moving from 1.0
+
+The `.log` files in the `veri` folder are moved into the database on first start and deleted. If a file is damaged, what can be recovered is taken, the original log is kept encrypted as `.log.sifreli` and the server says so. These documents arrive without an owner, so anyone with the link can write. Copy the folder before you move.
 
 ## How it works
 
-Every character has an identity that never changes (author and sequence number) and remembers its neighbours at the time it was typed. Concurrent insertions are ordered by a YATA variant that gives the same result as [Fugue](https://arxiv.org/abs/2305.00583), so two sentences never interleave. Deleted characters stay as invisible markers. Runs of text live in a counted B-tree. Copies exchange version vectors and send what is missing; lost, repeated or reordered updates are fine. Undo touches only your own writing.
+**Order.** Every character has an identity that never changes: author and sequence number. An inserted character carries who was on its left and right when it was written. Concurrent insertions at the same place are ordered by a YATA variant that gives the same result as [Fugue](https://arxiv.org/abs/2305.00583), so two people's sentences never interleave, even if typed backwards.
 
-Code: [src/crdt](src/crdt) merging, [src/sync](src/sync) network-independent sync, [src/server](src/server) server, [src/web](src/web) interface (the text box is [CodeMirror 6](https://codemirror.net/)).
+**Deletion.** A deleted character stays in place, only invisible. Someone who was offline may have written next to it.
 
-## Tests and measurements
+**Storage.** Characters typed one after another stay in one piece. The pieces live in a B-tree that knows the visible and total character counts below it, so lookups by position and identity are logarithmic.
 
-`npm test` fuzzes convergence against a naive character-by-character reference, kills the server mid-write with one and three processes and checks every acknowledged edit is on disk, and feeds it corrupted updates.
+**Sync.** A copy says how many operations it has seen from each author and the other side sends what is missing. Updates can be lost, repeated or arrive in reverse order; an operation with something missing waits until it arrives.
 
-200,000 edits, 156,065 characters, i5-11400F, Node 26, against [Yjs](https://github.com/yjs/yjs) 13.6.33 (`npm run bench`; synthetic edits, plain text only):
+**Undo.** It undoes only your own writing and does not touch anyone else's.
+
+**Server.** Updates are written to SQLite (`node:sqlite`, WAL). "Saved" appears after the update reached the disk with `fsync`. A record that has grown or still holds deleted text is replaced by a summary of the document. Incoming data is not passed on as is: the operations that really entered the document are encoded again and sent, so broken data drops only its sender. The browser also keeps its own copy in IndexedDB.
+
+Code map: [src/crdt](src/crdt) merging and format, [src/sync](src/sync) network-independent sync, [src/server](src/server) server, [src/web](src/web) interface. The text box is [CodeMirror 6](https://codemirror.net/).
+
+## Tests
+
+```sh
+npm test
+```
+
+- **Convergence:** 2 to 5 copies write, delete and undo at random; updates arrive shuffled, repeated and incomplete. At the end all must hold the same text, and it must equal what a plain character-by-character version of the same rule gives ([test/reference.ts](test/reference.ts)). Each run tries 400 seeds; `TOHUM=10000` raises it.
+- **Server:** the server, with one and three processes, is killed eight times while writing. Every operation reported as "saved" must be on disk. Accounts, permissions, deletion, the size limit and processes sharing a folder are tested here too.
+- **Broken data:** 3,000 randomly corrupted updates are either rejected or leave the document consistent.
+
+## Measurements
+
+200,000 edits, a result of 156,065 characters. i5-11400F, Node 26, the same edits with [Yjs](https://github.com/yjs/yjs) 13.6.33:
 
 | | beraber | Yjs |
 | --- | ---: | ---: |
@@ -105,9 +138,31 @@ Code: [src/crdt](src/crdt) merging, [src/sync](src/sync) network-independent syn
 | Opening from storage | 44 ms | 33 ms |
 | Stored size | 472 KB | 778 KB |
 
+The edits are not a real typing record; they were generated to resemble one. Yjs supports more than plain text (rich text, arrays, maps); the comparison is for plain text only. Run it again with `npm run bench`.
+
+## Limits
+
+- Plain text only.
+- The processes must be on the same machine, and the data folder cannot be on a network drive. If the machine goes, everything goes; backups are up to you.
+- It does not do TLS. To expose it to the internet, put a reverse proxy that provides TLS in front and pass `--vekil`.
+- Deleted text can remain in backups, in other people's open browsers and in the history in the browser.
+- Author colours are not signed; do not rely on who wrote what.
+
+## License
+
+[MIT](LICENSE)
+
 ---
 
-## Türkçe
+# Türkçe
+
+Bağlantı kopsa bile birkaç kişinin aynı metni birlikte yazabildiği düzenleyici.
+
+**[Tarayıcıda aç](https://osmantugraseker35-lab.github.io/collab-editor/?lang=tr)** · **[Windows için indir](https://github.com/osmantugraseker35-lab/collab-editor/releases/latest/download/collab-editor.exe)**
+
+[English](#collab-editor) · Türkçe
+
+![Collab Editor, Türkçe arayüz](docs/screenshot-tr.webp)
 
 Birkaç kişinin aynı metni aynı anda yazabildiği düzenleyici. Bağlantı kopunca yazmaya devam edilir; geri gelince herkesin yazdığı birleşir ve bütün kopyalar aynı metne varır.
 
