@@ -170,7 +170,7 @@ Birleştirmeyi yapan CRDT hazır kütüphane değil, bu depoda sıfırdan yazıl
 
 **[Tarayıcıda dene](https://osmantugraseker35-lab.github.io/collab-editor/?lang=tr)**. Üç kişilik deneyde bağlantıları tek tek kesip sonucu izleyebilirsin.
 
-### İndir (Windows)
+## İndir (Windows)
 
 **[collab-editor.exe](https://github.com/osmantugraseker35-lab/collab-editor/releases/latest/download/collab-editor.exe)**: indirip çift tıkla. Kurulum, hesap ve sunucu ayarı yok, internetsiz çalışır. Belgeler `%LOCALAPPDATA%\osmantugraseker35-lab\beraber` altında, Windows kullanıcına bağlı şifreyle (DPAPI) durur.
 
@@ -188,7 +188,7 @@ Exe imzasız olduğu için Windows ilk açılışta "bilgisayarınızı korudu" 
 
 Program ve sayfa İngilizce açılır; tema düğmesinin yanındaki "Türkçe" düğmesiyle değişir, seçim hatırlanır. Bağlantıya `?lang=tr` eklemek de olur.
 
-### Çalıştırma
+## Çalıştırma
 
 Node 24 ya da üstü gerekir.
 
@@ -216,7 +216,7 @@ npm start
 
 Yukarıdaki canlı sayfada sunucu ve hesap yok: üç kişilik deney sayfanın içinde çalışır, belgeler de yalnızca aynı tarayıcının sekmeleri arasında eşitlenir.
 
-### Hesaplar ve yetkiler
+## Hesaplar ve yetkiler
 
 Hesapla açılan belge yalnızca sahibine açıktır. Sahibi "Paylaş" penceresinden başka hesapları okur ya da yazar olarak ekler, istersen bağlantıyı bilen herkese okuma ya da yazma izni verir. Hesapsız açılan belge bağlantıyı bilen herkese açıktır. Yetki değişince açık bağlantılar da hemen buna uyar.
 
@@ -231,33 +231,33 @@ npm run kullanici -- sil <ad>
 
 `ekle` ve `parola` geçici bir parola yazar. `sil`, hesabın belgesi varsa `--evet` ister ve belgeleri de siler. Sunucu başka klasör kullanıyorsa komuta da `--veri` ver. Sunucu çalışırken kullanılabilirler.
 
-### Birden çok süreç
+## Birden çok süreç
 
 `npm start -- --surec 4` aynı portta dört süreç çalıştırır, ölenin yerine yenisini açar. Aynı `--veri` klasörünü ayrı ayrı başlatılan sunucular da paylaşabilir. Süreçler güncellemeleri ve imleçleri bu klasördeki SQLite dosyaları üzerinden birbirine iletir.
 
-### Silinen metin
+## Silinen metin
 
 Sunucu silinen metni tutmaz, yalnızca uzunluğunu bilir. Yazılıp sonra silinen metin en geç bir dakikada belgenin kaydından ve veritabanı dosyalarından çıkar.
 
-### Diskte şifreleme
+## Diskte şifreleme
 
 Sunucu belge metnini, başlıkları, hesap ve imleç adlarını SQLite'a AES-256-GCM ile şifreli yazar. Anahtar `BERABER_DB_KEY` ortam değişkeninden, o yoksa veri klasöründeki `anahtar` dosyasından gelir. Anahtar kaybolursa kayıtlar açılamaz, yedeğe onu da al. Dosyadaki anahtar verinin yanında durduğu için klasörün tamamını ele geçiren okur; bunu istemiyorsan `BERABER_DB_KEY` kullan. Eski veritabanı ilk açılışta şifrelenir.
 
-### Boyut sınırı
+## Boyut sınırı
 
 Belge boyutunun varsayılan sınırı yok, pratikte bellek ve disk belirler. Büyük belge ağda ve veritabanında parça parça taşınır. Firefox'ta 20 MB metinle ölçülen: belge 1,3 ile 1,8 saniyede açılır, yazılan harf 17 ms içinde ekrana gelir. Daha büyüğü tarayıcıda denenmedi.
 
 Herkese açık sunucuda `--sinir` ver, yoksa yazma izni olan biri sunucunun belleğini doldurabilir. Sınıra gelen belge okunur ve kısaltılabilir; kısaldıktan sonra yazmaya devam edilir.
 
-### Hatalı ve aşırı veri
+## Hatalı ve aşırı veri
 
 Bozuk ya da sınırı aşan ileti yalnızca gönderenin bağlantısını kapatır. Öncesi eksik olduğu için bekleyen değişiklikler bağlantı başına tutulur, bağlantı kopunca atılır. Okunamayan kayıt kenara alınır, üzerine yazılmaz ve program bunu söyler. Davet kodu kendine ait bir kopya açar, senin belgelerinden birini açamaz. Paylaşım açıkken bağlantının anahtarını göstermek için on saniyesi vardır ve bir adresten sınırlı sayıda bağlantı alınır.
 
-### 1.0'dan geçiş
+## 1.0'dan geçiş
 
 `veri` klasöründeki `.log` dosyaları ilk açılışta veritabanına taşınır ve silinir. Bozuk bir yer varsa kurtarılabilenler alınır, günlüğün aslı şifreli olarak `.log.sifreli` adıyla kalır ve sunucu bunu yazar. Bu belgeler sahipsiz gelir, bağlantıyı bilen yazar. Geçmeden önce klasörün bir kopyasını al.
 
-### Nasıl çalışıyor
+## Nasıl çalışıyor
 
 **Sıra.** Her karakterin değişmeyen bir kimliği var: yazar ve sıra numarası. Eklenen karakter, yazıldığı anda solunda ve sağında kimin durduğunu taşır. Aynı yere aynı anda yazılanların sırasını YATA'nın [Fugue](https://arxiv.org/abs/2305.00583) ile aynı sonucu veren hâli belirler; iki kişinin cümlesi, sondan başa yazılmış olsa bile iç içe geçmez.
 
@@ -273,7 +273,7 @@ Bozuk ya da sınırı aşan ileti yalnızca gönderenin bağlantısını kapatı
 
 Kod haritası: [src/crdt](src/crdt) birleştirme ve biçim, [src/sync](src/sync) ağdan bağımsız eşitleme, [src/server](src/server) sunucu, [src/web](src/web) arayüz. Arayüzdeki metin kutusu [CodeMirror 6](https://codemirror.net/).
 
-### Testler
+## Testler
 
 ```sh
 npm test
@@ -283,7 +283,7 @@ npm test
 - **Sunucu:** Sunucu, bir ve üç süreçle, yazarken sekiz kez zorla öldürülür. "Kaydedildi" denmiş her işlem diskte bulunmalı. Hesaplar, yetkiler, silme, boyut sınırı ve aynı klasörü paylaşan süreçler de burada denenir.
 - **Bozuk veri:** Rastgele bozulmuş 3.000 güncelleme ya reddedilir ya da belgeyi tutarlı bırakır.
 
-### Ölçüm
+## Ölçüm
 
 200.000 düzenleme, 156.065 karakterlik sonuç. i5-11400F, Node 26, [Yjs](https://github.com/yjs/yjs) 13.6.33 ile aynı düzenlemeler:
 
@@ -296,7 +296,7 @@ npm test
 
 Düzenlemeler gerçek bir yazım kaydı değil, ona benzetilerek üretildi. Yjs düz metinden fazlasını destekler (biçimli metin, dizi, harita), karşılaştırma yalnızca düz metin içindir. `npm run bench` ile tekrarlanabilir.
 
-### Sınırlar
+## Sınırlar
 
 - Yalnızca düz metin.
 - Süreçler aynı makinede olmalı, veri klasörü ağ diskinde olamaz. Makine giderse hepsi gider, yedek almak sana kalır.
