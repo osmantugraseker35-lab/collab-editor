@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
-import { Accounts, Refused, type User } from './accounts.ts';
+import { Accounts, keyOf, Refused, type User } from './accounts.ts';
 import { Store } from './store.ts';
 
 const HELP = `Kullanım: npm run kullanici -- <komut> [ad] [--veri klasör]
@@ -18,7 +18,7 @@ const { values, positionals } = parseArgs({
 });
 const [command, ...words] = positionals;
 const name = words.join(' ');
-const store = new Store(values.veri);
+const store = new Store(values.veri, keyOf);
 const accounts = new Accounts(store, true);
 
 function mustFind(): User {

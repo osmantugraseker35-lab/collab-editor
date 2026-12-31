@@ -1,6 +1,7 @@
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { busy, Database } from './database.ts';
+import type { Seal } from './seal.ts';
 
 const BEAT_MS = 2000;
 const DEAD_MS = 10_000;
@@ -45,11 +46,13 @@ function open(folder: string): Database {
 export class Presence {
   readonly #db: Database;
   readonly #server: string;
+  readonly #seal: Seal;
   readonly #sql;
   readonly #beat: NodeJS.Timeout;
   #seen: number;
 
-  constructor(folder: string, server: string, moved: (remote: Remote) => void) {
+  constructor(folder: string, server: string, seal: Seal, moved: (remote: Remote) => void) {
+    this.#seal = seal;
     this.#db = open(folder);
     this.#server = server;
     const { sql } = this.#db;
@@ -70,7 +73,7 @@ export class Presence {
     this.#db.watch(() => {
       for (const { seq, ...remote } of this.#sql.since.all(this.#seen, server)) {
         this.#seen = seq as number;
-        moved(remote as unknown as Remote);
+        moved(this.#open(remote as unknown as Remote));
       }
     });
     const beat = () => void this.#db.write(() => this.#look()).catch((error) => console.error('imleçler yazılamadı', error));
@@ -79,18 +82,23 @@ export class Presence {
   }
 
   load(room: string): Remote[] {
-    return this.#sql.load.all(room, this.#server) as unknown as Remote[];
+    return (this.#sql.load.all(room, this.#server) as unknown as Remote[]).map((remote) => this.#open(remote));
   }
 
   set({ room, agent, text, user }: Remote): void {
     // İmleç kaybolursa bir sonraki harekette yeniden gelir, hata yazmayı durdurmasın.
-    this.#db.write(() => this.#sql.set.run(this.#server, room, agent, text, user, Date.now())).catch(() => {});
+    const [sealed, name] = [this.#seal.text(text, `imleç ${room}`), this.#seal.text(user, `imleç ${room}`)];
+    this.#db.write(() => this.#sql.set.run(this.#server, room, agent, sealed, name, Date.now())).catch(() => {});
   }
 
   async close(): Promise<void> {
     clearInterval(this.#beat);
     await this.#db.write(() => this.#drop(this.#server)).catch(() => {});
     await this.#db.close();
+  }
+
+  #open({ room, agent, text, user }: Remote): Remote {
+    return { room, agent, text: this.#seal.read(text, `imleç ${room}`), user: this.#seal.read(user, `imleç ${room}`) };
   }
 
   #look(): void {

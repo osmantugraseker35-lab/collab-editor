@@ -5,6 +5,7 @@ import { titleFrom } from '../sync/title.ts';
 import { accountName, login, openSharing, SERVERLESS } from './account.ts';
 import { h, ink } from './dom.ts';
 import { difference, openEditor, type Person } from './editor.ts';
+import { EXE, hold, openShare, wireFor, type Wire as ExeWire } from './exe.ts';
 import { LocalCopy, remember } from './storage.ts';
 import { openVersions, Versions } from './versions.ts';
 
@@ -35,10 +36,11 @@ export interface PageActions {
 
 /** Ortak yazılan belgenin sayfası. */
 export async function openPage(main: HTMLElement, room: string, actions: PageActions, start = ''): Promise<() => void> {
-  const doc = new Doc();
+  let doc = new Doc();
   let copy: LocalCopy | null = null;
   try {
-    copy = await LocalCopy.open(room, doc);
+    if (EXE) ({ doc, copy } = await hold(room));
+    else copy = await LocalCopy.open(room, doc);
   } catch (error) {
     // Gizli pencerede depolama kapalı olabilir, belge yine de sunucuyla çalışır.
     console.warn('yerel kopya açılamadı', error);
@@ -62,7 +64,9 @@ export async function openPage(main: HTMLElement, room: string, actions: PageAct
   const paper = h('div', { class: 'paper' });
   const denied = h('div', { class: 'denied', hidden: true });
 
-  const wire = import.meta.env.VITE_SUNUCUSUZ ? openTabs(room, doc, events()) : openSocket(room, doc, events());
+  const desktop: ExeWire | null = EXE ? await wireFor(room, doc, events()) : null;
+  const wire: Wire = desktop
+    ?? (import.meta.env.VITE_SUNUCUSUZ ? openTabs(room, doc, events()) : openSocket(room, doc, events()));
   const editor = openEditor({
     parent: paper,
     doc,
@@ -83,7 +87,9 @@ export async function openPage(main: HTMLElement, room: string, actions: PageAct
       h('div', { class: 'actions' },
         h('button', { type: 'button', title: 'Ctrl+S', onclick: keep }, 'Sürüm kaydet'),
         h('button', { type: 'button', onclick: () => openVersions(versions, editor.view.state.readOnly ? null : restore) }, 'Geçmiş'),
-        SERVERLESS
+        EXE
+          ? h('button', { type: 'button', onclick: () => openShare(room, () => dispatchEvent(new Event('hashchange'))) }, 'Paylaş')
+          : SERVERLESS
           ? h('button', { type: 'button', onclick: (event) => void share(event.currentTarget as HTMLButtonElement) }, 'Bağlantıyı kopyala')
           : h('button', { type: 'button', onclick: () => void openSharing(room, () => actions.copy(doc.toString())) }, 'Paylaş'),
         h('button', { type: 'button', onclick: download }, 'İndir'),
@@ -206,7 +212,8 @@ export async function openPage(main: HTMLElement, room: string, actions: PageAct
     unsubscribe();
     wire.link.dispose();
     editor.destroy();
-    copy?.close();
+    // Masaüstünde belge pencere kapanana kadar açık kalır.
+    if (!EXE) copy?.close();
   };
 }
 

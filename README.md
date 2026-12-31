@@ -12,6 +12,20 @@ Birleştirmeyi yapan CRDT hazır kütüphane değil, bu depoda sıfırdan yazıl
 
 *[English summary below.](#english)*
 
+## İndir (Windows)
+
+**[beraber.exe](https://github.com/osmantugraseker35-lab/beraber/releases/latest/download/beraber.exe)**: indirip çift tıkla. Kurulum, hesap ve sunucu ayarı yok, internetsiz çalışır. Belgeler `%LOCALAPPDATA%\osmantugraseker35-lab\beraber` altında, Windows kullanıcına bağlı şifreyle (DPAPI) durur.
+
+Birlikte yazmak için belgede "Paylaş"a bas, katılanın yazacağını ya da yalnız okuyacağını seç ve çıkan kodu karşı tarafa ver. O da kendi beraber.exe'sinde "Katıl"a yapıştırır.
+
+- Yalnızca aynı ağdaki (aynı modem ya da Wi-Fi) bilgisayarlar katılabilir. İnternet üzerinden çalışmaz.
+- "Paylaş" denene kadar ağda port açılmaz. Açılınca Windows güvenlik duvarı sorabilir, bağlı olduğun ağ için izin vermek gerekir.
+- Trafik TLS ile şifrelidir. Katılan, yalnızca parmak izi kodun içindeki sertifikayı kabul eder. Kodu bilen girer, kime verdiğine dikkat et.
+- "Paylaşmayı durdur" herkesi keser, eski kod bir daha çalışmaz. Programı kapatıp açınca paylaşım sürer; bilgisayarın ağ adresi değiştiyse yeni kod gerekir.
+- Paylaşan kapalıyken katılan yazmayı sürdürür, yeniden bağlanınca yazılanlar birleşir. Paylaşılan belge yalnızca paylaşanın programı açıkken eşitlenir.
+
+Exe imzasız olduğu için Windows ilk açılışta "bilgisayarınızı korudu" uyarısı gösterebilir ("Ek bilgi" > "Yine de çalıştır"). WebView2 gerekir, Windows 11'de hazır gelir. Açılışta güncelleme için GitHub'a bir kez bakar.
+
 ## Çalıştırma
 
 Node 24 ya da üstü gerekir.
@@ -59,6 +73,10 @@ npm run kullanici -- sil <ad>
 ## Silinen metin
 
 Sunucu silinen metni tutmaz, yalnızca uzunluğunu bilir. Yazılıp sonra silinen metin en geç bir dakikada belgenin kaydından ve veritabanı dosyalarından çıkar.
+
+## Diskte şifreleme
+
+Sunucu belge metnini, başlıkları, hesap ve imleç adlarını SQLite'a AES-256-GCM ile şifreli yazar. Anahtar `BERABER_DB_KEY` ortam değişkeninden, o yoksa veri klasöründeki `anahtar` dosyasından gelir. Anahtar kaybolursa kayıtlar açılamaz, yedeğe onu da al. Dosyadaki anahtar verinin yanında durduğu için klasörün tamamını ele geçiren okur; bunu istemiyorsan `BERABER_DB_KEY` kullan. Eski veritabanı ilk açılışta şifrelenir.
 
 ## Boyut sınırı
 
@@ -120,6 +138,8 @@ Düzenlemeler gerçek bir yazım kaydı değil, ona benzetilerek üretildi. Yjs 
 ## English
 
 A collaborative plain-text editor that keeps working offline, built on a text CRDT written from scratch in TypeScript (YATA ordering equivalent to FugueMax, run-length spans in a counted B-tree, version-vector sync, per-user undo). It ships with a small WebSocket server with accounts and per-document permissions, SQLite storage that acknowledges edits only after `fsync`, multiple processes sharing one folder (`--surec N`), and purging of deleted text within a minute. There is also a [live demo](https://osmantugraseker35-lab.github.io/beraber/) where you can cut each replica's connection and watch them converge.
+
+**Windows app:** [beraber.exe](https://github.com/osmantugraseker35-lab/beraber/releases/latest/download/beraber.exe) works offline and keeps documents encrypted with DPAPI. "Paylaş" (share) gives a read-only or read-write invitation code that another beraber.exe on the same local network can join over TLS with a pinned certificate; it does not work over the internet. Stopping the share disconnects everyone and invalidates the code. The exe is unsigned. The server encrypts text, titles and names at rest with AES-256-GCM.
 
 Convergence is fuzz-tested against a naive character-by-character reference with reordered, duplicated and lost updates. A separate test kills the server, with one and three processes, mid-write and checks that every acknowledged edit is on disk.
 

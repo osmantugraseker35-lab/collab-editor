@@ -116,10 +116,20 @@ async function onDisk(room = ROOM): Promise<Doc> {
   return doc;
 }
 
-/** `text` veri klasöründeki dosyalardan herhangi birinde geçiyor mu? */
-async function anywhere(text: string): Promise<string[]> {
+/** `text` veri klasöründeki dosyalardan herhangi birinde düz olarak geçiyor mu? */
+async function plain(text: string): Promise<string[]> {
   const found: string[] = [];
   for (const name of await readdir(folder)) if ((await readFile(join(folder, name))).includes(text)) found.push(name);
+  return found;
+}
+
+/** Düz dosyalara ek olarak şifresi açılan belge kayıtlarında da arar. */
+async function anywhere(text: string): Promise<string[]> {
+  const found = await plain(text);
+  const store = new Store(folder);
+  const rows = store.db.sql.prepare('SELECT room FROM documents').all() as { room: string }[];
+  if (rows.some(({ room }) => store.load(room).some((data) => Buffer.from(data).includes(text)))) found.push('şifreli kayıt');
+  await store.close();
   return found;
 }
 
@@ -181,7 +191,7 @@ test('1.0 sürümünün günlükleri taşınır, yarım kalmış son kayıt atı
   await until(() => expect(a.doc.toString()).toBe('eski belge'));
   a.doc.insert(10, ' yeni metin');
   await until(() => expect(a.link.saved).toBe(true));
-  expect((await readdir(folder)).filter((name) => name.includes('.log'))).toEqual([`${ROOM}.log.kesilen`]);
+  expect((await readdir(folder)).filter((name) => name.includes('.log'))).toEqual([]);
   expect(await anywhere('silinecek')).toEqual([]);
 });
 
@@ -192,7 +202,8 @@ test('sunucu kapanırken bekleyen başlık yazılır', async () => {
   await until(() => expect(a.link.saved).toBe(true));
   await server.close();
   const store = new Store(folder);
-  expect(store.db.sql.prepare('SELECT title FROM documents').get()!.title).toBe('Toplantı notları');
+  const { title } = store.db.sql.prepare('SELECT title FROM documents').get()!;
+  expect(store.readTitle(ROOM, title as string)).toBe('Toplantı notları');
   await store.close();
 });
 
@@ -229,7 +240,7 @@ test('silinen metin veri klasöründeki hiçbir dosyada kalmaz', async () => {
   const [a, b] = [new Client(port), new Client(port)];
   a.doc.insert(0, 'parola: gizli-parola-123 bitti');
   await until(() => expect(b.doc.length).toBe(30));
-  await until(async () => expect(await anywhere('gizli-parola')).not.toEqual([]));
+  await until(async () => expect(await anywhere('gizli-parola')).toEqual(['şifreli kayıt']));
   b.doc.delete(8, 16);
   await until(async () => expect(await anywhere('gizli-parola')).toEqual([]));
   const c = new Client(port);
@@ -313,7 +324,8 @@ test('sınır yokken 60 MB belge istemciler ve sunucular arasında geçer, yenid
   const { rows, largest } = store.db.sql.prepare('SELECT count(*) AS rows, max(length(data)) AS largest FROM updates').get()!;
   await store.close();
   expect(rows).toBeGreaterThan(60);
-  expect(largest).toBeLessThanOrEqual(1 << 20);
+  // Her satırda 1 MB metin, başında ve sonunda şifreleme payı.
+  expect(largest).toBeLessThanOrEqual((1 << 20) + 28);
   const c = new Client((await start({ documentBytes: Infinity })).port);
   await until(() => expect(c.doc.length).toBe(text.length + 4), 60_000);
   expect(c.doc.toString() === 'son ' + text).toBe(true);
@@ -338,6 +350,41 @@ test('sınır verilince parçalı gönderim de sınırda reddedilir', async () =
   await until(() => expect(a.link.saved).toBe(true));
   a.doc.insert(0, 'x'.repeat(5 << 20));
   await until(() => expect(a.reasons).toContain('belge boyut sınırını aştı'), 10_000);
+});
+
+test('diskte metin, başlık ve ad düz durmaz; yanlış anahtar hiçbir şeyi bozmaz', async () => {
+  const server = await start();
+  const session = await fetch(`http://127.0.0.1:${server.port}/api/kayit`, { method: 'POST', body: JSON.stringify({ name: 'Zehranur', password: 'uzun bir parola' }) });
+  const cookie = session.headers.getSetCookie()[0].split(';')[0];
+  const a = new Client(server.port, ROOM, cookie);
+  a.doc.insert(0, 'Maaş listesi');
+  a.link.presence = 'imleç-bilgisi';
+  await until(() => expect(a.link.saved).toBe(true));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  for (const secret of ['Maaş', 'Zehranur', 'zehranur', 'imleç-bilgisi']) expect(await plain(secret)).toEqual([]);
+  a.stop();
+  await server.close();
+
+  const before = await readFile(join(folder, 'beraber.db'));
+  vi.stubEnv('BERABER_DB_KEY', 'bambaşka bir anahtar');
+  expect(() => new Store(folder)).toThrow('anahtar bu kayıtların anahtarı değil');
+  vi.unstubAllEnvs();
+  expect((await readFile(join(folder, 'beraber.db'))).equals(before)).toBe(true);
+  expect((await onDisk()).toString()).toBe('Maaş listesi');
+});
+
+test('düz metinli eski veritabanı kayıpsız şifrelenir, kalıntı bırakmaz', async () => {
+  const old = new DatabaseSync(join(folder, 'beraber.db'));
+  old.exec(`PRAGMA journal_mode = WAL;
+    CREATE TABLE documents(room TEXT PRIMARY KEY, owner INTEGER, link TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', deleted INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL) STRICT, WITHOUT ROWID;
+    CREATE TABLE updates(seq INTEGER PRIMARY KEY AUTOINCREMENT, room TEXT NOT NULL, server TEXT NOT NULL, at INTEGER NOT NULL, data BLOB NOT NULL, more INTEGER NOT NULL DEFAULT 0) STRICT;`);
+  const doc = new Doc();
+  doc.insert(0, 'eski gizli kayıt '.repeat(2000));
+  old.prepare("INSERT INTO documents(room, link, title, created_at) VALUES (?, 'write', 'eski gizli başlık', 0)").run(ROOM);
+  old.prepare("INSERT INTO updates(room, server, at, data) VALUES (?, 'x', 0, ?)").run(ROOM, doc.encode()!);
+  old.close();
+  expect((await onDisk()).toString()).toBe(doc.toString());
+  expect(await plain('gizli')).toEqual([]);
 });
 
 test('2.0 veritabanı açılır', async () => {

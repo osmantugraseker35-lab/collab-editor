@@ -5,6 +5,7 @@ import { openEditor, type Person } from './editor.ts';
 import { FakeNetwork, type FakeCable } from './network.ts';
 import { accountDocuments, accountName } from './account.ts';
 import { documents, forget } from './storage.ts';
+import { EXE } from './exe.ts';
 
 const PEOPLE = ['Ayşe', 'Berk', 'Ceren'];
 const START = 'Toplantı notu: salonda buluşuyoruz.';
@@ -24,6 +25,16 @@ interface Desk {
 /** Üç kopyanın aynı sayfada, ayarlanabilir bir ağ üzerinden eşitlendiği deney. */
 export function openLab(main: HTMLElement): () => void {
   document.title = 'beraber';
+  if (EXE) {
+    // Masaüstünde ana sayfa yalnızca belgelerdir, deney sitede durur.
+    const list = documents();
+    main.replaceChildren(h('section', {},
+      h('h2', {}, 'Belgeler'),
+      list.length > 0
+        ? h('ul', { class: 'documents' }, ...list.map(({ room, title }) => entry(room, title || 'Boş belge')))
+        : h('p', {}, '"Yeni belge" ile yazmaya başla, ya da sana verilen kodla "Katıl".')));
+    return () => {};
+  }
   let closed = false;
   let frame = 0;
   const refresh = () => {

@@ -59,7 +59,7 @@ export class Rooms {
     this.#options = options;
     this.#store = store;
     this.#accounts = accounts;
-    this.#presence = new Presence(options.folder, store.server, ({ room, ...person }) => this.#rooms.get(room)?.room.meet(person));
+    this.#presence = new Presence(options.folder, store.server, store.seal, ({ room, ...person }) => this.#rooms.get(room)?.room.meet(person));
     store.watch(
       (room) => this.#rooms.has(room),
       ({ room, data }) => {

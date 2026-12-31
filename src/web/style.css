@@ -1,33 +1,19 @@
 :root {
-  --paper: #ffffff;
-  --desk: #eceeea;
-  --text: #17191c;
-  --quiet: #595f66;
-  --line: #c3c8c4;
-  --ink0: #b3401f;
-  --ink1: #1f6f54;
-  --ink2: #5a4bb0;
-  --ink3: #17191c;
-  --ink4: #8a5a00;
-  --ink5: #a0286a;
+  color-scheme: light dark;
+  --paper: light-dark(#ffffff, #1b1d20);
+  --desk: light-dark(#eceeea, #101113);
+  --text: light-dark(#17191c, #e6e7e4);
+  --quiet: light-dark(#595f66, #a2a8a6);
+  --line: light-dark(#c3c8c4, #3b3f42);
+  --ink0: light-dark(#b3401f, #f2906f);
+  --ink1: light-dark(#1f6f54, #6fc7a4);
+  --ink2: light-dark(#5a4bb0, #b0a5f5);
+  --ink3: light-dark(#17191c, #e6e7e4);
+  --ink4: light-dark(#8a5a00, #dcb35c);
+  --ink5: light-dark(#a0286a, #ee8dbd);
   font: 16px/1.5 system-ui, 'Segoe UI', sans-serif;
   color: var(--text);
   background: var(--desk);
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #1b1d20;
-    --desk: #101113;
-    --text: #e6e7e4;
-    --quiet: #a2a8a6;
-    --line: #3b3f42;
-    --ink0: #f2906f;
-    --ink1: #6fc7a4;
-    --ink2: #b0a5f5;
-    --ink3: #e6e7e4;
-    --ink4: #dcb35c;
-    --ink5: #ee8dbd;
-  }
 }
 .ink0 { --ink: var(--ink0); }
 .ink1 { --ink: var(--ink1); }
@@ -150,4 +136,20 @@ button.danger { color: var(--ink0); border-color: var(--ink0); }
   .document .cm-line { padding: 0 16px; }
   .document .cm-content { padding: 20px 0; }
   .actions { margin-left: 0; }
+}
+
+/* Düğmeyle seçilen tema sistem ayarını ezer; kâğıda her zaman açık renk basılır. */
+:root[data-tema='acik'] {
+  color-scheme: light;
+}
+
+:root[data-tema='koyu'] {
+  color-scheme: dark;
+}
+
+@media print {
+  :root,
+  :root[data-tema] {
+    color-scheme: light;
+  }
 }

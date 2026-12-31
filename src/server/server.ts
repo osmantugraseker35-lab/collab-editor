@@ -5,7 +5,7 @@ import { extname, join } from 'node:path';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import { PART_SIZE, partAt } from '../sync/protocol.ts';
 import type { Room } from '../sync/room.ts';
-import { Accounts } from './accounts.ts';
+import { Accounts, keyOf } from './accounts.ts';
 import { createApi, sameOrigin, sessionToken, type ApiOptions } from './api.ts';
 import { ROOM_NAME, Rooms, type RoomOptions, type Visitor } from './rooms.ts';
 import { Store } from './store.ts';
@@ -48,7 +48,7 @@ export interface Server {
 
 export async function startServer(options: ServerOptions): Promise<Server> {
   const pages = await loadPages(options.pages);
-  const store = new Store(options.folder);
+  const store = new Store(options.folder, keyOf);
   await store.importLogs(options.folder);
   const accounts = new Accounts(store, options.guests);
   const rooms = new Rooms(options, store, accounts);

@@ -2,10 +2,13 @@ import { Doc } from '../crdt/doc.ts';
 import type { Vector } from '../crdt/update.ts';
 import { titleFrom } from '../sync/title.ts';
 import { dropVersions } from './versions.ts';
+import { EXE, fromBase64, toBase64 } from './exe.ts';
 
 const COMPACT_AFTER = 50;
 const LIST = 'belgeler';
 const LIST_LIMIT = 30;
+/** Masaüstünde belgenin kopyası tek kayıttır, kabuk şifreleyip dosyaya yazar. */
+const DOC = 'beraber-belge:';
 
 export interface Recent {
   readonly room: string;
@@ -34,6 +37,10 @@ export function remember(room: string, title: string): void {
 export async function forget(room: string): Promise<void> {
   localStorage.setItem(LIST, JSON.stringify(documents().filter((item) => item.room !== room)));
   dropVersions(room);
+  if (EXE) {
+    localStorage.removeItem(DOC + room);
+    return;
+  }
   const database = await openDatabase();
   const store = database.transaction('updates', 'readwrite').objectStore('updates');
   for (const key of await done(store.index('room').getAllKeys(room))) store.delete(key);
@@ -55,28 +62,31 @@ function done<T>(request: IDBRequest<T>): Promise<T> {
 
 /** Belgenin bu tarayıcıdaki kopyası. Bağlantı yokken yazılanlar sayfa kapansa da kalır. */
 export class LocalCopy {
-  readonly #database: IDBDatabase;
+  /** Masaüstünde yok. */
+  readonly #database: IDBDatabase | null;
   readonly #room: string;
   readonly #doc: Doc;
   #written: Vector = new Map();
   #timer: ReturnType<typeof setTimeout> | undefined;
 
-  private constructor(database: IDBDatabase, room: string, doc: Doc) {
+  private constructor(database: IDBDatabase | null, room: string, doc: Doc) {
     this.#database = database;
     this.#room = room;
     this.#doc = doc;
   }
 
   static async open(room: string, doc: Doc): Promise<LocalCopy> {
-    const copy = new LocalCopy(await openDatabase(), room, doc);
+    const copy = new LocalCopy(EXE ? null : await openDatabase(), room, doc);
     await copy.#load();
     doc.subscribe(() => {
-      copy.#timer ??= setTimeout(() => copy.save(), 300);
+      // Masaüstünde her kayıt belgenin tamamıdır, biraz daha seyrek yazılır.
+      copy.#timer ??= setTimeout(() => copy.save(), EXE ? 800 : 300);
     });
     return copy;
   }
 
   async #load(): Promise<void> {
+    if (!this.#database) return this.#loadFile();
     const store = this.#database.transaction('updates', 'readwrite').objectStore('updates');
     const [keys, rows] = await Promise.all([
       done(store.index('room').getAllKeys(this.#room)),
@@ -97,18 +107,33 @@ export class LocalCopy {
     this.#written = stored.vector();
   }
 
+  #loadFile(): void {
+    const saved = localStorage.getItem(DOC + this.#room);
+    if (!saved) return;
+    const stored = new Doc();
+    stored.forget = true;
+    stored.apply(fromBase64(saved));
+    const snapshot = stored.encode();
+    if (!snapshot) return;
+    // Önceki açılışta silinenlerin metni dosyadan da çıkar.
+    if (stored.forgotten > 0) localStorage.setItem(DOC + this.#room, toBase64(snapshot));
+    this.#doc.apply(snapshot);
+    this.#written = stored.vector();
+  }
+
   save(): void {
     clearTimeout(this.#timer);
     this.#timer = undefined;
     const update = this.#doc.encode(this.#written);
     if (!update) return;
     this.#written = this.#doc.vector();
-    this.#database.transaction('updates', 'readwrite').objectStore('updates').add({ room: this.#room, update });
+    if (this.#database) this.#database.transaction('updates', 'readwrite').objectStore('updates').add({ room: this.#room, update });
+    else localStorage.setItem(DOC + this.#room, toBase64(this.#doc.encode()!));
     remember(this.#room, titleFrom(this.#doc.pieces()));
   }
 
   close(): void {
     this.save();
-    this.#database.close();
+    this.#database?.close();
   }
 }

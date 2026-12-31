@@ -1,4 +1,5 @@
 import { openAccount } from './account.ts';
+import { EXE, openJoin, resume } from './exe.ts';
 import { openLab } from './lab.ts';
 
 const main = document.getElementById('main')!;
@@ -47,6 +48,16 @@ file.addEventListener('change', async () => {
   file.value = '';
   if (text !== undefined) create(text.replace(/\r\n?/g, '\n'));
 });
+if (EXE) {
+  const join = document.getElementById('join')!;
+  join.hidden = false;
+  join.addEventListener('click', () => openJoin((room) => {
+    // Aynı belgedeyken de yeni bağlantıyla açılsın.
+    history.replaceState(null, '', `#/${room}`);
+    void route();
+  }));
+  resume();
+}
 document.addEventListener('dragover', (event) => {
   if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
 });

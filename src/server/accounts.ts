@@ -74,7 +74,9 @@ async function verify(password: string, stored: string): Promise<boolean> {
 const digest = (token: string) => createHash('sha256').update(token).digest('base64url');
 
 /** Büyük küçük harfi ve ı/i ayrımını yok sayar: "IŞIK", "Işık" ve "işik" aynı hesaptır. */
-const keyOf = (name: string) => name.normalize('NFKC').toLocaleLowerCase('tr').replaceAll('ı', 'i');
+export const keyOf = (name: string) => name.normalize('NFKC').toLocaleLowerCase('tr').replaceAll('ı', 'i');
+
+const byName = <T extends { name: string }>(list: T[]) => list.sort((a, b) => a.name.localeCompare(b.name, 'tr'));
 
 function checkPassword(password: string): void {
   if (password.length < PASSWORD_MIN) throw new Refused(400, `Parola en az ${PASSWORD_MIN} karakter olmalı.`);
@@ -100,7 +102,7 @@ export class Accounts {
       byId: sql.prepare('SELECT id, name, password FROM users WHERE id = ?'),
       users: sql.prepare(`
         SELECT name, created_at, (SELECT count(*) FROM documents WHERE owner = users.id AND deleted = 0) AS documents
-        FROM users ORDER BY key`),
+        FROM users`),
       setPassword: sql.prepare('UPDATE users SET password = ? WHERE id = ?'),
       removeUser: sql.prepare('DELETE FROM users WHERE id = ?'),
       owned: sql.prepare('SELECT room FROM documents WHERE owner = ?'),
@@ -117,7 +119,7 @@ export class Accounts {
       forget: sql.prepare('DELETE FROM failures WHERE until <= ?'),
       document: sql.prepare('SELECT owner, link, deleted FROM documents WHERE room = ?'),
       member: sql.prepare('SELECT access FROM members WHERE room = ? AND user = ?'),
-      members: sql.prepare('SELECT name, access FROM members JOIN users ON users.id = user WHERE room = ? ORDER BY key'),
+      members: sql.prepare('SELECT name, access FROM members JOIN users ON users.id = user WHERE room = ?'),
       clearMembers: sql.prepare('DELETE FROM members WHERE room = ?'),
       addMember: sql.prepare('INSERT OR REPLACE INTO members VALUES (?, ?, ?)'),
       setLink: sql.prepare('UPDATE documents SET link = ? WHERE room = ?'),
@@ -136,22 +138,23 @@ export class Accounts {
     checkPassword(password);
     if (address !== undefined) await this.#count([[`kayıt ${address}`, REGISTRATIONS]]);
     const hash = await hashPassword(password);
-    const added = await this.#store.db.write(() => this.#sql.addUser.run(keyOf(name), name, hash, Date.now()));
+    const added = await this.#store.db.write(() => this.#sql.addUser.run(this.#store.seal.lookup(keyOf(name)), this.#store.seal.text(name, 'name'), hash, Date.now()));
     if (added.changes === 0) throw new Refused(409, 'Bu ad alınmış.');
     return { id: Number(added.lastInsertRowid), name };
   }
 
   async login(name: string, password: string, address: string): Promise<User> {
     const key = keyOf(name.trim().replaceAll(/\s+/g, ' ')).slice(0, 64);
-    await this.#count([[`${address} ${key}`, TRIES], [address, TRIES_PER_ADDRESS]]);
-    const user = this.#sql.byKey.get(key) as (User & { password: string }) | undefined;
+    const attempt = this.#store.seal.lookup(`${address} ${key}`);
+    await this.#count([[attempt, TRIES], [address, TRIES_PER_ADDRESS]]);
+    const user = this.#sql.byKey.get(this.#store.seal.lookup(key)) as (User & { password: string }) | undefined;
     const right = password.length <= PASSWORD_MAX && (await verify(password, user?.password ?? (await this.#decoy)));
     if (!user || !right) throw new Refused(401, 'Ad ya da parola yanlış.');
     await this.#store.db.write(() => {
-      this.#sql.forgive.run(`${address} ${key}`);
+      this.#sql.forgive.run(attempt);
       this.#sql.uncount.run(address);
     });
-    return { id: user.id, name: user.name };
+    return { id: user.id, name: this.#name(user.name) };
   }
 
   /** Denemeyi sonucu belli olmadan sayar ki aynı anda gönderilenler sınırı aşamasın. */
@@ -179,7 +182,8 @@ export class Accounts {
   }
 
   session(token: string | undefined): User | null {
-    return token ? ((this.#sql.session.get(digest(token), Date.now()) as unknown as User | undefined) ?? null) : null;
+    const user = token ? (this.#sql.session.get(digest(token), Date.now()) as unknown as User | undefined) : undefined;
+    return user ? { id: user.id, name: this.#name(user.name) } : null;
   }
 
   async closeSession(token: string): Promise<void> {
@@ -207,12 +211,13 @@ export class Accounts {
   }
 
   find(name: string): User | null {
-    const user = this.#sql.byKey.get(keyOf(name.trim()));
-    return user ? { id: user.id as number, name: user.name as string } : null;
+    const user = this.#sql.byKey.get(this.#store.seal.lookup(keyOf(name.trim())));
+    return user ? { id: user.id as number, name: this.#name(user.name as string) } : null;
   }
 
   list(): { name: string; created_at: number; documents: number }[] {
-    return this.#sql.users.all() as never;
+    const users = this.#sql.users.all() as { name: string; created_at: number; documents: number }[];
+    return byName(users.map((user) => ({ ...user, name: this.#name(user.name) })));
   }
 
   /** Hesabı ve sahibi olduğu belgeleri siler. */
@@ -224,6 +229,10 @@ export class Accounts {
       this.#store.permissionsChanged();
     });
     this.#store.scrub();
+  }
+
+  #name(sealed: string): string {
+    return this.#store.seal.read(sealed, 'name');
   }
 
   // Belgeler
@@ -239,15 +248,16 @@ export class Accounts {
   }
 
   documents(user: User): Listed[] {
-    return this.#sql.listed.all(user.id) as never;
+    const listed = this.#sql.listed.all(user.id) as unknown as Listed[];
+    return listed.map((item) => ({ ...item, title: this.#store.readTitle(item.room, item.title), owner: this.#name(item.owner) }));
   }
 
   sharing(room: string): Sharing {
     const { owner, link } = this.#sql.document.get(room)!;
     return {
-      owner: owner === null ? null : (this.#sql.byId.get(owner)!.name as string),
+      owner: owner === null ? null : this.#name(this.#sql.byId.get(owner)!.name as string),
       link: link as Access,
-      members: this.#sql.members.all(room) as never,
+      members: byName((this.#sql.members.all(room) as unknown as Sharing['members']).map((member) => ({ ...member, name: this.#name(member.name) }))),
     };
   }
 

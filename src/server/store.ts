@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
-import { readdir, unlink } from 'node:fs/promises';
+import { mkdirSync, rmSync } from 'node:fs';
+import { readdir, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { Doc } from '../crdt/doc.ts';
 import { Database } from './database.ts';
 import { readLog } from './log.ts';
+import { createSecret, readSecret, Seal } from './seal.ts';
 
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS users(
@@ -48,10 +49,13 @@ const SCHEMA = `
   CREATE INDEX IF NOT EXISTS updates_room ON updates(room, seq);
   CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY CHECK (id = 1), permissions INTEGER NOT NULL) STRICT;
   INSERT OR IGNORE INTO state VALUES (1, 0);
+  CREATE TABLE IF NOT EXISTS seal(id INTEGER PRIMARY KEY CHECK (id = 1), mark BLOB NOT NULL) STRICT;
 `;
 
 /** SQLite bir satırda 1 GB'tan fazlasını tutamaz, büyük güncelleme art arda satırlara bölünür. */
 const ROW_BYTES = 1 << 20;
+
+const MARK = 'beraber';
 
 interface Row {
   readonly data: Uint8Array;
@@ -59,13 +63,13 @@ interface Row {
   readonly more: number;
 }
 
-function assemble(rows: Iterable<Row>): Uint8Array[] {
+function assemble(seal: Seal, room: string, rows: Iterable<Row>): Uint8Array[] {
   const updates: Uint8Array[] = [];
   let parts: Uint8Array[] = [];
   for (const { data, more } of rows) {
-    parts.push(data);
+    parts.push(seal.open(data, room));
     if (more) continue;
-    updates.push(parts.length === 1 ? data : Buffer.concat(parts));
+    updates.push(parts.length === 1 ? parts[0] : Buffer.concat(parts));
     parts = [];
   }
   return updates;
@@ -78,6 +82,42 @@ function migrate(sql: DatabaseSync): void {
   }
 }
 
+/** Anahtarı denetler; 2.1'in düz metin kayıtlarını aynı işlemde şifreler. Yanlış anahtarda hiçbir şey değişmez. */
+function unlock(sql: DatabaseSync, folder: string, lookup: (name: string) => string): { seal: Seal; sealedNow: boolean } {
+  const mark = sql.prepare('SELECT mark FROM seal').get()?.mark as Uint8Array | undefined;
+  if (mark) {
+    const secret = readSecret(folder);
+    if (!secret) throw new Error(`${folder}: kayıtlar şifreli ama anahtar yok (BERABER_DB_KEY ya da "anahtar" dosyası)`);
+    const seal = new Seal(secret);
+    try {
+      seal.open(mark, MARK);
+    } catch {
+      throw new Error(`${folder}: anahtar bu kayıtların anahtarı değil`);
+    }
+    return { seal, sealedNow: false };
+  }
+  const seal = new Seal(readSecret(folder) ?? createSecret(folder));
+  let old = false;
+  const update = sql.prepare('UPDATE updates SET data = ? WHERE seq = ?');
+  for (const { seq } of sql.prepare('SELECT seq FROM updates').all()) {
+    const row = sql.prepare('SELECT room, data FROM updates WHERE seq = ?').get(seq)!;
+    update.run(seal.close(row.data as Uint8Array, row.room as string), seq);
+    old = true;
+  }
+  for (const { room, title } of sql.prepare("SELECT room, title FROM documents WHERE title <> ''").all()) {
+    sql.prepare('UPDATE documents SET title = ? WHERE room = ?').run(seal.text(title as string, `title ${room}`), room);
+    old = true;
+  }
+  for (const { id, name } of sql.prepare('SELECT id, name FROM users').all()) {
+    sql.prepare('UPDATE users SET key = ?, name = ? WHERE id = ?').run(seal.lookup(lookup(name as string)), seal.text(name as string, 'name'), id);
+    old = true;
+  }
+  // Deneme sayaçlarının anahtarında ad geçer.
+  sql.exec('DELETE FROM failures');
+  sql.prepare('INSERT INTO seal VALUES (1, ?)').run(seal.close(MARK, MARK));
+  return { seal, sealedNow: old };
+}
+
 export interface Update {
   readonly seq: number;
   readonly room: string;
@@ -87,6 +127,7 @@ export interface Update {
 /** Belgelerin diskteki kayıtları. Aynı klasörü birden çok sunucu süreci açabilir. */
 export class Store {
   readonly db: Database;
+  readonly seal: Seal;
   /** Satırı hangi sürecin yazdığını ayırmak için, her açılışta yeni. */
   readonly server = randomUUID();
   /** Başka süreçlerin buraya kadar yazdıkları açık belgelere işlendi. */
@@ -95,10 +136,26 @@ export class Store {
   #scrub: NodeJS.Timeout | undefined;
   readonly #sql;
 
-  constructor(folder: string) {
+  /** `lookup` hesabın adından arama anahtarını çıkarır, yalnızca eski kayıtlar şifrelenirken gerekir. */
+  constructor(folder: string, lookup: (name: string) => string = (name) => name) {
     mkdirSync(folder, { recursive: true });
-    this.db = new Database(join(folder, 'beraber.db'), SCHEMA, true, migrate);
+    let unlocked!: ReturnType<typeof unlock>;
+    this.db = new Database(join(folder, 'beraber.db'), SCHEMA, true, (sql) => {
+      migrate(sql);
+      unlocked = unlock(sql, folder, lookup);
+    });
+    this.seal = unlocked.seal;
     const { sql } = this.db;
+    if (unlocked.sealedNow) {
+      // Eski sayfalarda ve WAL'da düz metin kalmasın. Başka süreç okuyorsa `secure_delete` yine de sıfırlamıştır.
+      try {
+        sql.exec('VACUUM');
+        this.db.truncate();
+        for (const end of ['', '-wal', '-shm']) rmSync(join(folder, `anlik.db${end}`), { force: true });
+      } catch (error) {
+        console.error('eski kayıtlar sıkıştırılamadı', error);
+      }
+    }
     this.#sql = {
       last: sql.prepare("SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'updates'), 0) AS seq"),
       permissions: sql.prepare('SELECT permissions FROM state'),
@@ -113,7 +170,8 @@ export class Store {
         SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM documents WHERE room = ?1 AND deleted = 0)`),
       exists: sql.prepare('SELECT 1 FROM documents WHERE room = ? AND deleted = 0'),
       clear: sql.prepare('DELETE FROM updates WHERE room = ?'),
-      title: sql.prepare('UPDATE documents SET title = ?2 WHERE room = ?1 AND title <> ?2'),
+      title: sql.prepare('UPDATE documents SET title = ?2 WHERE room = ?1'),
+      titled: sql.prepare('SELECT title FROM documents WHERE room = ?'),
       messy: sql.prepare('SELECT room FROM updates GROUP BY room HAVING sum(more = 0) > 1 AND max(at) < ?'),
     };
     this.#seen = this.#sql.last.get()!.seq as number;
@@ -133,7 +191,7 @@ export class Store {
         if (!open(room)) continue;
         // Listeyi okuduktan sonra özetlenip silinmiş olabilir, özeti de listenin devamında gelir.
         const rows = this.#sql.data.all(from, seq) as unknown as Row[];
-        if (rows.length === seq - from + 1) updated({ seq, room, data: assemble(rows)[0] });
+        if (rows.length === seq - from + 1) updated({ seq, room, data: assemble(this.seal, room, rows)[0] });
       }
       const { permissions } = this.#sql.permissions.get()!;
       if (permissions === this.#permissions) return;
@@ -143,7 +201,7 @@ export class Store {
   }
 
   load(room: string): Uint8Array[] {
-    return assemble(this.#sql.load.all(room) as unknown as Row[]);
+    return assemble(this.seal, room, this.#sql.load.all(room) as unknown as Row[]);
   }
 
   /** İşlem içinde çağrılır: yetkilerin değiştiğini öteki süreçlere duyurur. */
@@ -162,7 +220,7 @@ export class Store {
   append(room: string, update: Uint8Array): void {
     for (let at = 0; at < update.length; at += ROW_BYTES) {
       const end = at + ROW_BYTES;
-      const { changes } = this.#sql.append.run(room, this.server, Date.now(), update.subarray(at, end), end < update.length ? 1 : 0);
+      const { changes } = this.#sql.append.run(room, this.server, Date.now(), this.seal.close(update.subarray(at, end), room), end < update.length ? 1 : 0);
       if (changes !== 1) throw new Error('belge silinmiş');
     }
   }
@@ -174,16 +232,26 @@ export class Store {
   replace(room: string, absorb: (update: Uint8Array) => void, snapshot: () => { data: Uint8Array | null; title: string }): Promise<void> {
     return this.db.write(() => {
       if (!this.#sql.exists.get(room)) return;
-      for (const data of assemble(this.#sql.missed.all(room, this.#seen, this.server) as unknown as Row[])) absorb(data);
+      for (const data of assemble(this.seal, room, this.#sql.missed.all(room, this.#seen, this.server) as unknown as Row[])) absorb(data);
       const { data, title } = snapshot();
       this.#sql.clear.run(room);
       if (data) this.append(room, data);
-      this.#sql.title.run(room, title);
+      this.#title(room, title);
     });
   }
 
   title(room: string, title: string): Promise<unknown> {
-    return this.db.write(() => this.#sql.title.run(room, title));
+    return this.db.write(() => this.#title(room, title));
+  }
+
+  readTitle(room: string, sealed: string): string {
+    return this.seal.read(sealed, `title ${room}`);
+  }
+
+  /** Her şifreleme başka çıkar, değişip değişmediği açılarak bakılır. */
+  #title(room: string, title: string): void {
+    const row = this.#sql.titled.get(room);
+    if (row && this.readTitle(room, row.title as string) !== title) this.#sql.title.run(room, this.seal.text(title, `title ${room}`));
   }
 
   /** `before` tarihinden beri dokunulmamış, özetlenmemiş belgeler. Sunucusu özetleyemeden ölmüştür. */
@@ -216,6 +284,8 @@ export class Store {
           this.append(room, data);
         });
         await unlink(path);
+        // Yarım kalan son kayıt düz metindir, taşınan belgenin yanında durmasın.
+        await rm(`${path}.kesilen`, { force: true });
       } catch (error) {
         // Aynı anda açılan başka bir süreç taşımış olabilir.
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.error(`${path}: taşınamadı`, error);
