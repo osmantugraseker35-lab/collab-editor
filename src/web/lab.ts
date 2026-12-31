@@ -24,15 +24,15 @@ interface Desk {
 
 /** Üç kopyanın aynı sayfada, ayarlanabilir bir ağ üzerinden eşitlendiği deney. */
 export function openLab(main: HTMLElement): () => void {
-  document.title = 'beraber';
+  document.title = (document.documentElement.lang === "en" ? "Collab Editor" : 'beraber');
   if (EXE) {
     // Masaüstünde ana sayfa yalnızca belgelerdir, deney sitede durur.
     const list = documents();
     main.replaceChildren(h('section', {},
-      h('h2', {}, 'Belgeler'),
+      h('h2', {}, (document.documentElement.lang === "en" ? "Documents" : 'Belgeler')),
       list.length > 0
-        ? h('ul', { class: 'documents' }, ...list.map(({ room, title }) => entry(room, title || 'Boş belge')))
-        : h('p', {}, '"Yeni belge" ile yazmaya başla, ya da sana verilen kodla "Katıl".')));
+        ? h('ul', { class: 'documents' }, ...list.map(({ room, title }) => entry(room, title || (document.documentElement.lang === "en" ? "Untitled document" : 'Boş belge'))))
+        : h('p', {}, (document.documentElement.lang === "en" ? "Choose New document to start writing or Join to enter an invitation code." : '"Yeni belge" ile yazmaya başla, ya da sana verilen kodla "Katıl".'))));
     return () => {};
   }
   let closed = false;
@@ -59,35 +59,35 @@ export function openLab(main: HTMLElement): () => void {
     delay.textContent = `${network.latency} ms`;
   } });
   const delay = h('output', {}, `${network.latency} ms`);
-  const play = h('button', { type: 'button', class: 'primary', onclick: () => void demonstrate() }, 'Örneği oynat');
+  const play = h('button', { type: 'button', class: 'primary', onclick: () => void demonstrate() }, (document.documentElement.lang === "en" ? "Play demo" : 'Örneği oynat'));
   const owner = h('select', { onchange: refresh }, ...PEOPLE.map((name, i) => h('option', { value: i }, name)));
   const inside = h('p', { class: 'inside' });
   const recent = documents();
   const mine = h('section', { hidden: true });
   void accountDocuments().then((list) => {
     if (list.length === 0) return;
-    mine.append(h('h2', {}, 'Hesabındaki belgeler'), h('ul', { class: 'documents' }, ...list.map(({ room, title, owner, access }) =>
-      h('li', {}, h('a', { href: `#/${room}` }, title || 'Boş belge'), h('span', {}, owner === accountName() ? '' : `${owner}, ${access === 'write' ? 'yazabilirsin' : 'okuyabilirsin'}`)))));
+    mine.append(h('h2', {}, (document.documentElement.lang === "en" ? "Your account documents" : 'Hesabındaki belgeler')), h('ul', { class: 'documents' }, ...list.map(({ room, title, owner, access }) =>
+      h('li', {}, h('a', { href: `#/${room}` }, title || (document.documentElement.lang === "en" ? "Untitled document" : 'Boş belge')), h('span', {}, owner === accountName() ? '' : `${owner}, ${access === 'write' ? 'yazabilirsin' : 'okuyabilirsin'}`)))));
     mine.hidden = false;
   });
 
   main.replaceChildren(
     mine,
     recent.length > 0 && h('section', {},
-      h('h2', {}, 'Bu tarayıcıdaki belgeler'),
-      h('ul', { class: 'documents' }, ...recent.map(({ room, title }) => entry(room, title || 'Boş belge'))),
+      h('h2', {}, (document.documentElement.lang === "en" ? "Documents in this browser" : 'Bu tarayıcıdaki belgeler')),
+      h('ul', { class: 'documents' }, ...recent.map(({ room, title }) => entry(room, title || (document.documentElement.lang === "en" ? "Untitled document" : 'Boş belge')))),
     ) || '',
     h('section', { class: 'intro' },
-      h('h1', {}, 'Üç kişi, tek metin, kopuk bağlantı'),
+      h('h1', {}, (document.documentElement.lang === "en" ? "Three writers, one document, interrupted connections" : 'Üç kişi, tek metin, kopuk bağlantı')),
       h('p', {}, 'Üç kutuya da yaz. Birinin bağlantısını kes, yazmaya devam et, sonra geri bağla: kimsenin yazdığı kaybolmaz ve üç metin yine aynı olur.'),
       h('div', { class: 'controls' }, play, h('label', {}, 'Gecikme ', latency, delay)),
     ),
     h('div', { class: 'desks' }, ...desks.map((desk) => desk.element)),
     status,
     h('section', {},
-      h('h2', {}, 'Belgenin içi'),
+      h('h2', {}, (document.documentElement.lang === "en" ? "Inside the document" : 'Belgenin içi')),
       h('p', {}, 'Her harfin değişmeyen bir kimliği vardır, rengi yazarını gösterir. Silinen harf yerinde kalır; biri çevrimdışıyken onun yanına yazmış olabilir.'),
-      h('label', {}, 'Kimin kopyası ', owner),
+      h('label', {}, (document.documentElement.lang === "en" ? "View copy by " : 'Kimin kopyası '), owner),
       inside,
     ),
   );
@@ -147,24 +147,24 @@ export function openLab(main: HTMLElement): () => void {
 
   function show(): void {
     for (const { cable, toggle, element, name } of desks) {
-      toggle.textContent = cable.connected ? 'Bağlantıyı kes' : 'Yeniden bağla';
+      toggle.textContent = cable.connected ? (document.documentElement.lang === "en" ? "Disconnect" : 'Bağlantıyı kes') : (document.documentElement.lang === "en" ? "Reconnect" : 'Yeniden bağla');
       toggle.ariaLabel = `${name}: ${toggle.textContent}`;
       element.classList.toggle('offline', !cable.connected);
     }
     const offline = desks.filter(({ cable }) => !cable.connected).map(({ name }) => name);
     const same = new Set(desks.map(({ doc }) => doc.toString())).size === 1;
     const text = same
-      ? 'Üç metin aynı.'
+      ? (document.documentElement.lang === "en" ? "All three copies match." : 'Üç metin aynı.')
       : offline.length > 0
         ? `Metinler farklı, bağlantısı kopuk: ${offline.join(', ')}.`
-        : 'Metinler farklı, değişiklikler yolda.';
+        : (document.documentElement.lang === "en" ? "Copies differ. Changes are in transit." : 'Metinler farklı, değişiklikler yolda.');
     if (status.textContent !== text) status.textContent = text;
     status.classList.toggle('same', same);
 
     const spans = [...desks[Number(owner.value)].doc.spans()];
     inside.replaceChildren(
       ...spans.slice(0, SPAN_LIMIT).map(({ agent, seq, text, deleted }) => {
-        const author = PEOPLE[agent] ?? 'Başlangıç metni';
+        const author = PEOPLE[agent] ?? (document.documentElement.lang === "en" ? "Initial text" : 'Başlangıç metni');
         const title = `${author}, ${seq}–${seq + text.length - 1}${deleted ? ', silinmiş' : ''}`;
         return h(deleted ? 'del' : 'span', { class: ink(agent), title }, text);
       }),

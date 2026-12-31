@@ -226,9 +226,9 @@ fn run(exe: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
     // Güncellemeye her açılışta bir kez, arayüzü bekletmeden ve sessizce bakılır.
     if let Some(exe) = exe {
         std::thread::spawn(move || {
-            update::cleanup(NAME, &exe);
+            update::cleanup("collab-editor", &exe);
             let mut fetch = |url: &str, sink: &mut dyn Write| net::get(url, sink);
-            let _ = update::update(NAME, &exe, env!("CARGO_PKG_VERSION"), &mut fetch, &update::starts);
+            let _ = update::update("collab-editor", &exe, env!("CARGO_PKG_VERSION"), &mut fetch, &update::starts);
         });
     }
 

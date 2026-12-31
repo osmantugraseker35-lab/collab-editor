@@ -1,2 +1,2 @@
-beraber
+Collab Editor
 ../dist
