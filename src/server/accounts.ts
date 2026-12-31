@@ -7,6 +7,8 @@ const LEVELS: readonly Access[] = ['none', 'read', 'write'];
 export interface User {
   readonly id: number;
   readonly name: string;
+  /** Girişte doğrulanan parola özeti. Oturum açılırken hâlâ geçerli olmalı. */
+  readonly proof?: string;
 }
 
 export interface Grant {
@@ -140,7 +142,7 @@ export class Accounts {
     const hash = await hashPassword(password);
     const added = await this.#store.db.write(() => this.#sql.addUser.run(this.#store.seal.lookup(keyOf(name)), this.#store.seal.text(name, 'name'), hash, Date.now()));
     if (added.changes === 0) throw new Refused(409, 'Bu ad alınmış.');
-    return { id: Number(added.lastInsertRowid), name };
+    return { id: Number(added.lastInsertRowid), name, proof: hash };
   }
 
   async login(name: string, password: string, address: string): Promise<User> {
@@ -154,7 +156,7 @@ export class Accounts {
       this.#sql.forgive.run(attempt);
       this.#sql.uncount.run(address);
     });
-    return { id: user.id, name: this.#name(user.name) };
+    return { id: user.id, name: this.#name(user.name), proof: user.password };
   }
 
   /** Denemeyi sonucu belli olmadan sayar ki aynı anda gönderilenler sınırı aşamasın. */
@@ -175,6 +177,8 @@ export class Accounts {
     const token = randomBytes(32).toString('base64url');
     const now = Date.now();
     await this.#store.db.write(() => {
+      // Parola doğrulanırken değiştirilmiş olabilir.
+      if (this.#sql.byId.get(user.id)?.password !== user.proof) throw new Refused(401, 'Ad ya da parola yanlış.');
       this.#sql.expire.run(now);
       this.#sql.addSession.run(digest(token), user.id, now + SESSION_MS);
     });
@@ -194,13 +198,13 @@ export class Accounts {
   }
 
   /** Öteki cihazlardaki oturumlar da kapanır. */
-  async changePassword(user: User, current: string, next: string, address: string): Promise<void> {
+  async changePassword(user: User, current: string, next: string, address: string): Promise<User> {
     checkPassword(next);
     await this.login(user.name, current, address);
-    await this.setPassword(user.id, next);
+    return { ...user, proof: await this.setPassword(user.id, next) };
   }
 
-  async setPassword(user: number, password: string): Promise<void> {
+  async setPassword(user: number, password: string): Promise<string> {
     checkPassword(password);
     const hash = await hashPassword(password);
     await this.#store.db.write(() => {
@@ -208,6 +212,7 @@ export class Accounts {
       this.#sql.endSessions.run(user);
       this.#store.permissionsChanged();
     });
+    return hash;
   }
 
   find(name: string): User | null {

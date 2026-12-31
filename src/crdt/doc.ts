@@ -37,6 +37,25 @@ function randomAgent(): number {
   return (high & 0xffff) * 2 ** 32 + low;
 }
 
+/** İşlemin uygulanabilmesi için gelmiş olması gereken karakterler. */
+function dependencies(op: Op): Id[] {
+  if (op.kind === 'insert') return [op.left, op.right].filter((id) => id !== null);
+  return [op.step === 1 ? { ...op.target, seq: op.target.seq + op.length - 1 } : op.target];
+}
+
+/** Uzun eklemeyi en çok `units` birimlik parçalara ayırır. */
+function cut(op: Op, units: number): Op[] {
+  if (op.kind !== 'insert' || op.text.length <= units) return [op];
+  const pieces: Op[] = [];
+  for (let at = 0, end = 0; at < op.text.length; at = end) {
+    end = Math.min(op.text.length, at + units);
+    if (splitsPair(op.text, end)) end++;
+    const left = at === 0 ? op.left : { agent: op.agent, seq: op.seq + at - 1 };
+    pieces.push({ ...op, seq: op.seq + at, text: op.text.slice(at, end), left });
+  }
+  return pieces;
+}
+
 function splitsPair(text: string, offset: number): boolean {
   return offset > 0 && offset < text.length && text.codePointAt(offset - 1)! > 0xffff;
 }
@@ -339,6 +358,80 @@ export class Doc {
   }
 
   /**
+   * Bekleyen işlemleri belgeden çıkarır. `needs`, yazar başına hangi sıra numarası gelince yeniden
+   * denenmeye değeceğini söyler.
+   */
+  takePending(): { update: Uint8Array; needs: Vector } | null {
+    if (this.#queues.size === 0) return null;
+    const sections: Op[][] = [];
+    const needs: Vector = new Map();
+    const need = ({ agent, seq }: Id) => needs.set(agent, Math.min(seq, needs.get(agent) ?? seq));
+    const next = (name: number) => this.#next[this.#indexes.get(name) ?? -1] ?? 0;
+    for (const { ops, head } of this.#queues.values()) {
+      const first = ops[head];
+      if (first.seq > next(first.agent)) need({ agent: first.agent, seq: first.seq - 1 });
+      for (const id of dependencies(first)) if (id.seq >= next(id.agent)) need(id);
+      for (let i = head; i < ops.length; i++) sections.push([ops[i]]);
+    }
+    this.#queues.clear();
+    this.#blocked.clear();
+    return { update: encodeOps(sections), needs };
+  }
+
+  /** `encode` gibi, ama her biri yaklaşık `limit` baytı aşmayan ve sırayla uygulanabilen parçalar hâlinde. */
+  *encodeChunks(since: Vector, limit: number): Generator<Uint8Array<ArrayBuffer>> {
+    const have = new Map(since);
+    const queues: Queue[] = [];
+    this.#names.forEach((name, agent) => {
+      const from = since.get(name) ?? 0;
+      if (from < this.#next[agent]) queues.push({ ops: this.#opsSince(agent, from).flatMap((op) => cut(op, limit >> 2)), head: 0 });
+    });
+    let sections: Op[][] = [];
+    let size = 0;
+    const add = (op: Op) => {
+      const last = sections.at(-1);
+      if (last && last[0].agent === op.agent) last.push(op);
+      else sections.push([op]);
+      have.set(op.agent, op.seq + sizeOf(op));
+      size += 24 + (op.kind === 'insert' ? op.text.length * 2 : 0);
+    };
+    for (let moved = true; moved; ) {
+      moved = false;
+      for (const queue of queues) {
+        while (queue.head < queue.ops.length) {
+          const op = queue.ops[queue.head];
+          if (!dependencies(op).every((id) => (have.get(id.agent) ?? 0) > id.seq)) break;
+          queue.head++;
+          moved = true;
+          add(op);
+          if (size < limit) continue;
+          yield encodeOps(sections);
+          [sections, size] = [[], 0];
+        }
+      }
+    }
+    // Buraya kalan olmamalı; kalırsa karşı taraf bekletip tamamlar.
+    for (const { ops, head } of queues) for (let i = head; i < ops.length; i++) add(ops[i]);
+    if (sections.length > 0) yield encodeOps(sections);
+  }
+
+  /** `[from, to)` aralığındaki karakterlerden hâlâ görünenlerin sayısı. */
+  visibleIn(name: number, from: number, to: number): number {
+    const agent = this.#indexes.get(name);
+    if (agent === undefined) return 0;
+    const log = this.#logs[agent];
+    const end = Math.min(to, this.#next[agent]);
+    let total = 0;
+    for (let seq = from; seq < end; ) {
+      const entry = log[this.#search(log, seq)];
+      const stop = Math.min(entry.seq + entry.length, end);
+      if (entry instanceof Span && !entry.deleted) total += stop - seq;
+      seq = stop;
+    }
+    return total;
+  }
+
+  /**
    * Başka bir kopyadan gelen güncellemeyi işler. Sıra önemli değildir, aynı güncelleme iki kez gelebilir;
    * eksiği olan işlemler eksik tamamlanana kadar bekletilir.
    *
@@ -527,8 +620,10 @@ export class Doc {
   locate(anchor: Anchor): number | null {
     if (!anchor) return 0;
     const agent = this.#indexes.get(anchor.agent);
-    if (agent === undefined || anchor.seq >= this.#next[agent]) return null;
-    const span = this.#span(agent, anchor.seq);
+    if (agent === undefined || !Number.isSafeInteger(anchor.seq) || anchor.seq < 0 || anchor.seq >= this.#next[agent]) return null;
+    // İmleç bilgisi başkasından gelir, silme işlemini gösteren kimlik de olabilir.
+    const span = this.#logs[agent][this.#search(this.#logs[agent], anchor.seq)];
+    if (!(span instanceof Span)) return null;
     return this.#sequence.visibleBefore(span) + (span.deleted ? 0 : anchor.seq - span.seq + 1);
   }
 

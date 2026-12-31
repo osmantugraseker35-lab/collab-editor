@@ -10,6 +10,7 @@ import { encodeOps } from '../src/crdt/update.ts';
 import { split } from '../src/sync/protocol.ts';
 import { startServer, type Server, type ServerOptions } from '../src/server/server.ts';
 import { Store } from '../src/server/store.ts';
+import { Accounts } from '../src/server/accounts.ts';
 import { Link } from '../src/sync/link.ts';
 import { encodeMessage } from '../src/sync/protocol.ts';
 import { Random } from './random.ts';
@@ -191,7 +192,7 @@ test('1.0 sürümünün günlükleri taşınır, yarım kalmış son kayıt atı
   await until(() => expect(a.doc.toString()).toBe('eski belge'));
   a.doc.insert(10, ' yeni metin');
   await until(() => expect(a.link.saved).toBe(true));
-  expect((await readdir(folder)).filter((name) => name.includes('.log'))).toEqual([]);
+  expect((await readdir(folder)).filter((name) => name.includes('.log'))).toEqual([`${ROOM}.log.sifreli`]);
   expect(await anywhere('silinecek')).toEqual([]);
 });
 
@@ -615,4 +616,74 @@ describe('aynı klasörde birden çok sunucu', () => {
     await until(() => expect(guest.reasons.length).toBeGreaterThan(before));
     expect(guest.reasons.at(-1)).toBe('izin yok');
   });
+});
+
+test('silinen belgenin başlığı geri yazılmaz', async () => {
+  const { port } = await start({ tidyMs: 60_000, idleMs: 60_000 });
+  const a = new Client(port);
+  a.doc.insert(0, 'maaş listesi');
+  await until(() => expect(a.link.saved).toBe(true));
+  const store = new Store(folder);
+  await store.db.write(() => store.db.sql.prepare("UPDATE documents SET deleted = 1, title = '' WHERE room = ?").run(ROOM));
+  await new Promise((resolve) => setTimeout(resolve, 2600));
+  expect(store.db.sql.prepare('SELECT title FROM documents').get()!.title).toBe('');
+  await store.close();
+});
+
+test('parola değişince eski parolayla yolda olan giriş oturum açamaz', async () => {
+  const store = new Store(folder);
+  const accounts = new Accounts(store, true);
+  const user = await accounts.register('ece', 'eskiparola1');
+  const entering = await accounts.login('ece', 'eskiparola1', '1');
+  await accounts.setPassword(user.id, 'yeniparola1');
+  await expect(accounts.openSession(entering)).rejects.toThrow();
+  expect(await accounts.openSession(await accounts.login('ece', 'yeniparola1', '1'))).toBeTruthy();
+  await store.close();
+});
+
+test('günlükte bozulan kayıttan sonrakiler kurtarılır, aslı şifreli saklanır', async () => {
+  const [a, b] = [new Doc(), new Doc()];
+  a.insert(0, 'ilk kayıt ');
+  b.insert(0, 'sondaki kayıt');
+  const frame = (update: Uint8Array) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32LE(update.length, 0);
+    head.writeUInt32LE(crc32(update), 4);
+    return Buffer.concat([head, update]);
+  };
+  const c = new Doc();
+  c.insert(0, 'ortadaki bozuk');
+  const damaged = frame(c.encode()!);
+  damaged[damaged.length - 1] ^= 1;
+  await writeFile(join(folder, `${ROOM}.log`), Buffer.concat([frame(a.encode()!), damaged, frame(b.encode()!)]));
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const { port } = await start();
+  expect(warn).toHaveBeenCalled();
+  warn.mockRestore();
+  const client = new Client(port);
+  await until(() => expect(client.doc.toString()).toContain('sondaki kayıt'));
+  expect(client.doc.toString()).toContain('ilk kayıt');
+  expect((await readdir(folder)).filter((name) => name.includes('.log'))).toEqual([`${ROOM}.log.sifreli`]);
+  expect(await plain('ortadaki')).toEqual([]);
+  const store = new Store(folder);
+  expect(store.seal.open(await readFile(join(folder, `${ROOM}.log.sifreli`)), ROOM).includes('sondaki')).toBe(true);
+  await store.close();
+});
+
+test('bozuk bekleyen işlem ikinci süreci düşürmez', async () => {
+  const [first, second] = [await start(), await start()];
+  const victim = new Client(first.port);
+  victim.doc.insert(0, 'ab');
+  await until(() => expect(victim.link.saved).toBe(true));
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const bad = new Client(second.port);
+  await until(() => expect(bad.doc.toString()).toBe('ab'));
+  const agent = victim.doc.agent;
+  bad.raw(encodeMessage({ kind: 'update', update: encodeOps([[{ kind: 'insert', agent: 666, seq: 0, text: 'z', left: { agent, seq: 2 }, right: { agent, seq: 0 } }]]) }));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  victim.doc.insert(2, 'q');
+  await until(() => expect(victim.link.saved).toBe(true));
+  const late = new Client(second.port);
+  await until(() => expect(late.doc.toString()).toBe('abq'));
+  log.mockRestore();
 });

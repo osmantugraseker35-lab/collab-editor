@@ -101,9 +101,9 @@ export function createApi(accounts: Accounts, rooms: Rooms, options: ApiOptions)
         return {};
       case 'POST parola': {
         const body = await readJson(request);
-        await accounts.changePassword(mustUser(), text(body, 'current'), text(body, 'next'), address(request));
+        const changed = await accounts.changePassword(mustUser(), text(body, 'current'), text(body, 'next'), address(request));
         rooms.recheck();
-        return enter(mustUser());
+        return enter(changed);
       }
       case 'GET belgeler':
         return accounts.documents(mustUser());

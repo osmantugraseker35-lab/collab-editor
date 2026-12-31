@@ -7,10 +7,11 @@ import { Doc } from '../crdt/doc.ts';
 import { encodeMessage, split } from '../sync/protocol.ts';
 import { Link, type LinkEvents } from '../sync/link.ts';
 import { Room, type Connection } from '../sync/room.ts';
-import { h } from './dom.ts';
+import { h, warn } from './dom.ts';
 import { t, type Key } from './i18n.ts';
 import { FakeNetwork, type FakeCable } from './network.ts';
-import { LocalCopy } from './storage.ts';
+import { guestRoom } from './guest.ts';
+import { DOC, LocalCopy, remember } from './storage.ts';
 
 interface Bridge {
   post(message: object): void;
@@ -22,7 +23,8 @@ type Event_ =
   | { t: 'shares'; rooms: string[] }
   | { t: 'shared'; room: string; code?: string; reason?: string }
   | { t: 'guest'; id: string; room: string; write: boolean }
-  | { t: 'open'; id: string; room: string; write: boolean }
+  | { t: 'open'; id: string; room: string; write: boolean; host: string }
+  | { t: 'flushed'; n: number; ok: boolean }
   | { t: 'data'; id: string; data: string }
   | { t: 'gone'; id: string; reason: string }
   | { t: 'fail'; id: string; reason: string }
@@ -38,6 +40,10 @@ const READER = 'beraber-okur:';
 const RETRY_MS = 3000;
 /** Paylaşımı durduran tarafın kapanış nedeni. */
 const STOPPED = 'durduruldu';
+/** Paylaşan bu bağlantının gönderdiğini kabul etmedi. */
+const REJECTED = 'reddedildi';
+/** Adı davetten türetilmiş belge; eski sürümün kayıtlarında yoktur. */
+const GUEST = 'beraber-konuk:';
 
 export function toBase64(bytes: Uint8Array): string {
   let text = '';
@@ -79,11 +85,30 @@ export function hold(room: string): Promise<Held> {
 const shares = new Map<string, Promise<{ network: FakeNetwork; own: FakeCable }>>();
 const guests = new Map<string, { room: Room; connection: Connection }>();
 
+let flushes = 0;
+const flushing = new Map<number, (ok: boolean) => void>();
+
+/** Belgeyi yazar, kabuk diske indirdiğini söyleyince biter. */
+async function persist(room: string, update: Uint8Array | null): Promise<void> {
+  const { doc, copy } = await hold(room);
+  // Odaya gelen, paylaşanın kendi kopyasına henüz ulaşmamış olabilir.
+  if (update) doc.apply(update);
+  copy.save();
+  const n = ++flushes;
+  const ok = await new Promise<boolean>((resolve) => {
+    flushing.set(n, resolve);
+    post({ t: 'flush', n, k: DOC + room });
+  });
+  if (ok) return;
+  copy.invalidate();
+  throw new Error('diske yazılamadı');
+}
+
 function session(room: string) {
   let found = shares.get(room);
   if (!found) {
     found = hold(room).then(({ doc }) => {
-      const network = new FakeNetwork(new Room(), () => {});
+      const network = new FakeNetwork(new Room((update) => persist(room, update)), () => {});
       // Paylaşanın kendi belgesi de odaya bağlı bir kopyadır.
       const own = network.attach(doc, {});
       own.connect();
@@ -121,7 +146,7 @@ async function handle(event: Event_): Promise<void> {
         write: event.write,
         user: '',
         send: (bytes) => send(event.id, bytes),
-        reject: () => post({ t: 'leave', id: event.id }),
+        reject: () => post({ t: 'leave', id: event.id, rejected: true }),
       };
       guests.set(event.id, { room, connection });
       room.join(connection);
@@ -143,6 +168,10 @@ async function handle(event: Event_): Promise<void> {
     case 'open':
     case 'fail':
       waiting.get(event.id)?.(event);
+      break;
+    case 'flushed':
+      flushing.get(event.n)?.(event.ok);
+      flushing.delete(event.n);
       break;
     case 'unsaved':
       alert(t('diskFailed', { reason: event.reason }));
@@ -216,8 +245,10 @@ function guestWire(code: string, doc: Doc, events: Events, reader: boolean): Wir
         open = false;
         link.close();
         const stopped = event.reason === STOPPED;
-        events.connection(stopped ? t('stopped') : shellError(event.reason), 0);
-        if (!stopped) timer = setTimeout(enter, RETRY_MS);
+        const rejected = event.reason === REJECTED;
+        if (rejected) warn(t('rejected', { why: t('document') }), t('close'));
+        events.connection(stopped ? t('stopped') : rejected ? '' : shellError(event.reason), 0);
+        if (!stopped) timer = setTimeout(enter, rejected ? RETRY_MS * 20 : RETRY_MS);
       }
     });
     post({ t: 'join', id: mine, code });
@@ -306,6 +337,33 @@ export function openShare(room: string, changed: () => void): void {
     h('div', { class: 'actions' }, share, stop, h('button', { type: 'button', onclick: () => box.close() }, t('close'))));
 }
 
+/**
+ * 2.3.0 ve öncesi davette söylenen adı kullanıyordu. O kopya davete bağlı ada taşınır, eskisi yerel
+ * belge olarak kalır ve artık kimseyle eşitlenmez. Belgenin açılacağı adı döndürür.
+ */
+export async function adopt(room: string): Promise<string> {
+  const code = invitation(room);
+  if (!code || localStorage.getItem(GUEST + room) !== null) return room;
+  const bytes = fromBase64(code.replace(/\s/g, '').replace(/^beraber1:/, '').replaceAll('-', '+').replaceAll('_', '/'));
+  const start = 1 + bytes[0] * 4 + 2;
+  const host = [...bytes.subarray(start, start + 32)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  const local = await guestRoom(host, room);
+  const saved = localStorage.getItem(DOC + room);
+  if (saved !== null && localStorage.getItem(DOC + local) === null) localStorage.setItem(DOC + local, saved);
+  keep(local, code, localStorage.getItem(READER + room) === null);
+  localStorage.removeItem(INVITE + room);
+  localStorage.removeItem(READER + room);
+  remember(local, '');
+  return local;
+}
+
+function keep(room: string, code: string, write: boolean): void {
+  localStorage.setItem(GUEST + room, '1');
+  localStorage.setItem(INVITE + room, code);
+  if (write) localStorage.removeItem(READER + room);
+  else localStorage.setItem(READER + room, '1');
+}
+
 /** Kodla katılma penceresi. Bağlanınca belge açılır. */
 export function openJoin(joined: (room: string) => void): void {
   const code = h('input', { required: true, autocomplete: 'off', placeholder: 'beraber1:…' });
@@ -318,7 +376,7 @@ export function openJoin(joined: (room: string) => void): void {
     const given = code.value.trim();
     go.disabled = true;
     problem.textContent = t('connecting');
-    waiting.set(id, (answer) => {
+    waiting.set(id, async (answer) => {
       if (answer.t === 'data') return;
       waiting.delete(id);
       go.disabled = false;
@@ -328,11 +386,14 @@ export function openJoin(joined: (room: string) => void): void {
       }
       post({ t: 'leave', id });
       localStorage.setItem('ad', name.value.trim());
-      localStorage.setItem(INVITE + answer.room, given);
-      if (answer.write) localStorage.removeItem(READER + answer.room);
-      else localStorage.setItem(READER + answer.room, '1');
+      const room = await guestRoom(answer.host, answer.room).catch(() => null);
+      if (room === null) {
+        problem.textContent = t('codeInvalid');
+        return;
+      }
+      keep(room, given, answer.write);
       box.close();
-      joined(answer.room);
+      joined(room);
     });
     post({ t: 'join', id, code: given });
   } },

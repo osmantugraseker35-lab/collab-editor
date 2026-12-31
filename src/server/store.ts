@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
-import { readdir, rm, unlink } from 'node:fs/promises';
+import { readdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { Doc } from '../crdt/doc.ts';
@@ -170,7 +170,7 @@ export class Store {
         SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM documents WHERE room = ?1 AND deleted = 0)`),
       exists: sql.prepare('SELECT 1 FROM documents WHERE room = ? AND deleted = 0'),
       clear: sql.prepare('DELETE FROM updates WHERE room = ?'),
-      title: sql.prepare('UPDATE documents SET title = ?2 WHERE room = ?1'),
+      title: sql.prepare('UPDATE documents SET title = ?2 WHERE room = ?1 AND deleted = 0'),
       titled: sql.prepare('SELECT title FROM documents WHERE room = ?'),
       messy: sql.prepare('SELECT room FROM updates GROUP BY room HAVING sum(more = 0) > 1 AND max(at) < ?'),
     };
@@ -191,7 +191,12 @@ export class Store {
         if (!open(room)) continue;
         // Listeyi okuduktan sonra özetlenip silinmiş olabilir, özeti de listenin devamında gelir.
         const rows = this.#sql.data.all(from, seq) as unknown as Row[];
-        if (rows.length === seq - from + 1) updated({ seq, room, data: assemble(this.seal, room, rows)[0] });
+        if (rows.length !== seq - from + 1) continue;
+        try {
+          updated({ seq, room, data: assemble(this.seal, room, rows)[0] });
+        } catch (error) {
+          console.error(`${room}: başka süreçten gelen güncelleme işlenemedi`, error);
+        }
       }
       const { permissions } = this.#sql.permissions.get()!;
       if (permissions === this.#permissions) return;
@@ -276,16 +281,27 @@ export class Store {
       const doc = new Doc();
       doc.forget = true;
       try {
-        for (const update of await readLog(path)) doc.apply(update);
+        const { updates, lost } = await readLog(path);
+        let damaged = lost;
+        for (const update of updates) {
+          try {
+            doc.apply(update);
+          } catch {
+            damaged += update.length;
+          }
+        }
         const data = doc.encode();
+        // Alınamayan bir şey varsa günlüğün aslı şifreli olarak durur.
+        if (damaged > 0 || doc.pending > 0) {
+          await writeFile(`${path}.sifreli`, this.seal.close(await readFile(path), room), { mode: 0o600, flush: true });
+          console.warn(`${path}: ${damaged} bayt okunamadı, ${doc.pending} işlem eksik; günlüğün aslı ${file}.sifreli içinde`);
+        }
         await this.db.write(() => {
           if (!data) return;
           this.create(room, null);
           this.append(room, data);
         });
         await unlink(path);
-        // Yarım kalan son kayıt düz metindir, taşınan belgenin yanında durmasın.
-        await rm(`${path}.kesilen`, { force: true });
       } catch (error) {
         // Aynı anda açılan başka bir süreç taşımış olabilir.
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.error(`${path}: taşınamadı`, error);

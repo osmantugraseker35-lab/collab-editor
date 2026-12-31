@@ -2,6 +2,8 @@ import type { Doc } from '../crdt/doc.ts';
 import { covers, type Vector } from '../crdt/update.ts';
 import { decodeMessage, encodeMessage, Parts } from './protocol.ts';
 
+const CHUNK_BYTES = 512 << 10;
+
 export interface LinkEvents {
   /** `saved` değişmiş olabilir. */
   saved?(): void;
@@ -129,10 +131,10 @@ export class Link {
     }
   }
 
+  /** Büyük belge tek iletiye sığdırılmaz, karşı taraf her parçayı geldikçe uygular. */
   #answer(vector: Vector): void {
     if (!this.#writable) return;
-    const update = this.#doc.encode(vector);
-    if (update) this.#send(encodeMessage({ kind: 'update', update }));
+    for (const update of this.#doc.encodeChunks(vector, CHUNK_BYTES)) this.#send(encodeMessage({ kind: 'update', update }));
   }
 
   /** Yalnızca bu kopyada yazılanları gönderir, başkalarınınkini sahibi zaten gönderdi. */

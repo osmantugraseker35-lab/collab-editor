@@ -4,6 +4,7 @@
 
 mod net;
 mod share;
+mod slots;
 // Güncelleme modülü başlatıcıyla ortaktır, burada hepsi kullanılmaz.
 #[allow(dead_code)]
 mod update;
@@ -71,6 +72,7 @@ fn handle(message: &str, vault: &Vault, hub: &mut Hub, emit: &dyn Fn(Value)) {
                 emit(json!({ "t": "unsaved", "reason": error.to_string() }));
             }
         }
+        "flush" => emit(json!({ "t": "flushed", "n": message["n"], "ok": vault.saved(text("k")) })),
         "shares" => emit(json!({ "t": "shares", "rooms": hub.rooms() })),
         "share" => match hub.share(text("room"), message["write"] == true) {
             Ok(code) => emit(json!({ "t": "shared", "room": text("room"), "code": code })),
@@ -83,7 +85,7 @@ fn handle(message: &str, vault: &Vault, hub: &mut Hub, emit: &dyn Fn(Value)) {
             }
         }
         "join" => hub.join(text("id").to_owned(), text("code").to_owned()),
-        "leave" => hub.leave(text("id")),
+        "leave" => hub.leave(text("id"), message["rejected"] == true),
         _ => {}
     }
 }

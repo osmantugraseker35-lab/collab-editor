@@ -49,6 +49,9 @@ This serves `http://127.0.0.1:8080`. "New document" makes a random address. "His
 | `--veri` | `VERI` | `veri` | folder for documents and accounts |
 | `--surec` | `SUREC` | `1` | number of processes on the same port |
 | `--sinir` | `SINIR` | none | size limit of one document in MB |
+| `--ileti-siniri` | `ILETI_SINIRI` | 64 | largest single message in MB; a bigger document syncs in several messages |
+| `--ileti-suresi` | `ILETI_SURESI` | 60 | seconds to wait for the next piece of a message |
+| `--bekleyen-siniri` | `BEKLEYEN_SINIRI` | 4 | MB held per connection for changes that arrived out of order |
 | `--kayit` | `KAYIT` | `acik` | `kapali` disables sign-up from the page |
 | `--misafir` | `MISAFIR` | `acik` | `kapali` disables new documents without an account |
 | `--vekil` | `VEKIL=1` | off | trust `X-Forwarded-For` and `X-Forwarded-Proto` from a reverse proxy |
@@ -76,6 +79,9 @@ npm run kullanici -- sil <name>
 - The server does not keep deleted text, only its length; it leaves the database within a minute.
 - "Saved" appears after the update reached the disk with `fsync`.
 - `--surec N` runs several processes on one port over the same data folder, on one machine.
+- A bad or oversized message closes only the connection that sent it. Changes waiting for earlier ones are held per connection and dropped when it closes.
+- A record that cannot be read is set aside, never overwritten, and the program says so. An invitation code opens its own copy; it never opens one of your documents.
+- While sharing, a connection has ten seconds to present its key and one address gets a limited number of connections.
 - There is no default size limit. With 20 MB of text in Firefox a document opens in 1.3 to 1.8 s. On a public server set `--sinir`.
 - The server does not do TLS. To expose it, put a reverse proxy in front and pass `--vekil`.
 - Plain text only. Deleted text can remain in backups and in other people's browsers. Author colours are not signed.
@@ -146,6 +152,9 @@ npm start
 | `--veri` | `VERI` | `veri` | belgelerin ve hesapların klasörü |
 | `--surec` | `SUREC` | `1` | aynı portta çalışan süreç sayısı |
 | `--sinir` | `SINIR` | yok | bir belgenin MB cinsinden sınırı |
+| `--ileti-siniri` | `ILETI_SINIRI` | 64 | tek iletinin MB cinsinden sınırı; büyük belge birden çok iletiyle eşitlenir |
+| `--ileti-suresi` | `ILETI_SURESI` | 60 | iletinin sonraki parçası için beklenen saniye |
+| `--bekleyen-siniri` | `BEKLEYEN_SINIRI` | 4 | sırasız gelen değişiklikler için bağlantı başına MB |
 | `--kayit` | `KAYIT` | `acik` | `kapali` ise sayfadan hesap açılamaz |
 | `--misafir` | `MISAFIR` | `acik` | `kapali` ise hesapsız yeni belge açılamaz |
 | `--vekil` | `VEKIL=1` | kapalı | ters vekilin `X-Forwarded-For` ve `X-Forwarded-Proto` başlıklarına güvenir |
@@ -185,9 +194,13 @@ Belge boyutunun varsayılan sınırı yok, pratikte bellek ve disk belirler. Bü
 
 Herkese açık sunucuda `--sinir` ver, yoksa yazma izni olan biri sunucunun belleğini doldurabilir. Sınıra gelen belge okunur ve kısaltılabilir; kısaldıktan sonra yazmaya devam edilir.
 
+### Hatalı ve aşırı veri
+
+Bozuk ya da sınırı aşan ileti yalnızca gönderenin bağlantısını kapatır. Öncesi eksik olduğu için bekleyen değişiklikler bağlantı başına tutulur, bağlantı kopunca atılır. Okunamayan kayıt kenara alınır, üzerine yazılmaz ve program bunu söyler. Davet kodu kendine ait bir kopya açar, senin belgelerinden birini açamaz. Paylaşım açıkken bağlantının anahtarını göstermek için on saniyesi vardır ve bir adresten sınırlı sayıda bağlantı alınır.
+
 ### 1.0'dan geçiş
 
-`veri` klasöründeki `.log` dosyaları ilk açılışta veritabanına taşınır ve silinir. Bu belgeler sahipsiz gelir, bağlantıyı bilen yazar. Geçmeden önce klasörün bir kopyasını al.
+`veri` klasöründeki `.log` dosyaları ilk açılışta veritabanına taşınır ve silinir. Bozuk bir yer varsa kurtarılabilenler alınır, günlüğün aslı şifreli olarak `.log.sifreli` adıyla kalır ve sunucu bunu yazar. Bu belgeler sahipsiz gelir, bağlantıyı bilen yazar. Geçmeden önce klasörün bir kopyasını al.
 
 ### Nasıl çalışıyor
 

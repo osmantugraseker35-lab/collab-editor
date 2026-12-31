@@ -82,8 +82,10 @@ export class Database {
         changed();
         this.#seen = version;
       } catch (error) {
-        // Bir sonraki turda yeniden bakılır.
-        if (!busy(error)) throw error;
+        // Meşgulse bir sonraki turda yeniden bakılır. Başka bir hata süreci düşürmesin.
+        if (busy(error)) return;
+        this.#seen = this.#version.get()!.data_version;
+        console.error('başka süreçten gelen değişiklik işlenemedi', error);
       }
     }, POLL_MS);
   }

@@ -1,5 +1,6 @@
 import { openAccount } from './account.ts';
-import { EXE, openJoin, resume } from './exe.ts';
+import { adopt, EXE, openJoin, resume } from './exe.ts';
+import { broken, warnBroken } from './storage.ts';
 import { applyPage } from './i18n.ts';
 import { openLab } from './lab.ts';
 
@@ -21,7 +22,13 @@ async function route(): Promise<void> {
   const mine = ++turn;
   close();
   close = () => {};
-  const room = /^#\/([a-z0-9]{8,40})$/.exec(location.hash)?.[1];
+  let room = /^#\/([a-z0-9]{8,40})$/.exec(location.hash)?.[1];
+  if (EXE && room) {
+    room = await adopt(room);
+    if (mine !== turn) return;
+    history.replaceState(null, '', `#/${room}`);
+  }
+  if (EXE && broken()) warnBroken();
   document.body.classList.toggle('document', room !== undefined);
   if (!room) {
     close = openLab(main);

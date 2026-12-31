@@ -14,6 +14,10 @@ export interface RoomOptions {
   readonly compactBytes: number;
   /** Özetlenmiş hâli bundan büyük olan belge yalnızca küçültülebilir. */
   readonly documentBytes: number;
+  /** Verilmeyenlerde odanın varsayılanı geçer. */
+  readonly messageBytes?: number;
+  readonly partTimeoutMs?: number;
+  readonly pendingBytes?: number;
 }
 
 /** Bağlantının sahibi. Oturum kapanınca ya da yetki değişince yeniden bakılır. */
@@ -139,10 +143,14 @@ export class Rooms {
       open.size += update.length;
     }
     if (updates.length === 1) open.base = open.size;
-    const { documentBytes } = this.#options;
+    const { documentBytes, messageBytes, partTimeoutMs, pendingBytes } = this.#options;
+    if (messageBytes) room.messageLimit = messageBytes;
+    if (partTimeoutMs) room.partTimeoutMs = partTimeoutMs;
+    if (pendingBytes) room.pendingLimit = pendingBytes;
     if (documentBytes < Infinity) {
-      room.messageLimit = documentBytes + 2 ** 20;
-      this.#measure(open, room.doc.encode()?.length ?? 0);
+      room.messageLimit = Math.min(room.messageLimit, documentBytes + 2 ** 20);
+      room.limit = documentBytes;
+      room.measure(room.doc.encode()?.length ?? 0);
     }
     for (const person of this.#presence.load(name)) room.meet(person);
     this.#rooms.set(name, open);
@@ -209,12 +217,8 @@ export class Rooms {
       return { data, title: titleFrom(doc.pieces()) };
     });
     open.clean = forgotten;
-    this.#measure(open, open.base);
+    open.room.measure(open.base);
     if (dirty) this.#store.scrub();
-  }
-
-  #measure({ room }: Open, bytes: number): void {
-    room.full = bytes > this.#options.documentBytes;
   }
 
   #release(name: string, open: Open): void {

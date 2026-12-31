@@ -10,13 +10,18 @@ const { values } = parseArgs({
     veri: { type: 'string', default: process.env.VERI ?? 'veri' },
     surec: { type: 'string', default: process.env.SUREC ?? '1' },
     sinir: { type: 'string', default: process.env.SINIR ?? '' },
+    'ileti-siniri': { type: 'string', default: process.env.ILETI_SINIRI ?? '64' },
+    'ileti-suresi': { type: 'string', default: process.env.ILETI_SURESI ?? '60' },
+    'bekleyen-siniri': { type: 'string', default: process.env.BEKLEYEN_SINIRI ?? '4' },
     kayit: { type: 'string', default: process.env.KAYIT ?? 'acik' },
     misafir: { type: 'string', default: process.env.MISAFIR ?? 'acik' },
     vekil: { type: 'boolean', default: process.env.VEKIL === '1' },
   },
 });
 
-function number(name: 'port' | 'surec' | 'sinir', least: number, most: number): number {
+type Numeric = 'port' | 'surec' | 'sinir' | 'ileti-siniri' | 'ileti-suresi' | 'bekleyen-siniri';
+
+function number(name: Numeric, least: number, most: number): number {
   const value = Number(values[name]);
   if (Number.isInteger(value) && value >= least && value <= most) return value;
   console.error(`--${name} ${least} ile ${most} arasında bir sayı olmalı, "${values[name]}" değil.`);
@@ -40,6 +45,9 @@ const options = {
   tidyMs: 60_000,
   compactBytes: 256 * 2 ** 10,
   documentBytes: values.sinir === '' ? Infinity : number('sinir', 1, 1_000_000) * 2 ** 20,
+  messageBytes: number('ileti-siniri', 1, 4096) * 2 ** 20,
+  partTimeoutMs: number('ileti-suresi', 1, 86_400) * 1000,
+  pendingBytes: number('bekleyen-siniri', 1, 4096) * 2 ** 20,
   register: open('kayit'),
   guests: open('misafir'),
   proxied: values.vekil,

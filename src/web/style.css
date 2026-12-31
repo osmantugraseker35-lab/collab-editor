@@ -81,6 +81,7 @@ dialog small { color: var(--quiet); }
 .members li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
 .members span { flex: 1; min-width: 100px; overflow-wrap: anywhere; }
 .problem { margin: 0; color: var(--ink0); font-weight: 600; }
+.warning { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 16px; max-width: none; padding: 0 24px; }
 button.danger { color: var(--ink0); border-color: var(--ink0); }
 .denied { max-width: 52ch; margin: 12vh auto; }
 

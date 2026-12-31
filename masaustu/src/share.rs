@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -21,16 +21,18 @@ use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tungstenite::{Message, WebSocket};
 
+use crate::slots::Slots;
 use crate::vault::Vault;
 
 const PREFIX: &str = "beraber1:";
 const SAVED: &str = "_paylasim";
 /// Sayfa iletileri 1 MB'lık parçalara böler.
 const MESSAGE_LIMIT: usize = 2 << 20;
-const CONNECTIONS: usize = 32;
 /// Bir adresten bir dakikada bu kadar yanlış denemeden sonrası dinlenmez.
 const FAILURES: u32 = 10;
 const STOPPED: &str = "durduruldu";
+/// Konuğun gönderdiği kabul edilmedi, sayfası bunu gösterir.
+const REJECTED: &str = "reddedildi";
 
 type Emit = Arc<dyn Fn(Value) + Send + Sync>;
 /// `Err` bağlantıyı o nedenle kapatır. Yalnızca "durduruldu" alan katılan yeniden denemez.
@@ -188,9 +190,9 @@ impl Hub {
         }
     }
 
-    pub fn leave(&self, id: &str) {
+    pub fn leave(&self, id: &str, rejected: bool) {
         if let Some(peer) = self.state.lock().unwrap().peers.remove(id) {
-            let _ = peer.outbox.send(Err(""));
+            let _ = peer.outbox.send(Err(if rejected { REJECTED } else { "" }));
         }
     }
 
@@ -216,26 +218,29 @@ impl Hub {
         let stop = Arc::new(AtomicBool::new(false));
         let (stopped, state, emit) = (stop.clone(), self.state.clone(), self.emit.clone());
         let thread = std::thread::spawn(move || {
-            let open = Arc::new(AtomicUsize::new(0));
+            let slots = Arc::new(Mutex::new(Slots::default()));
             let mut next = 0u64;
             while !stopped.load(Ordering::Relaxed) {
+                slots.lock().unwrap().expire(Instant::now());
                 let Ok((tcp, from)) = listener.accept() else {
                     std::thread::sleep(Duration::from_millis(100));
                     continue;
                 };
-                if open.load(Ordering::Relaxed) >= CONNECTIONS || blocked(&state, from.ip()) {
+                if blocked(&state, from.ip()) {
                     continue;
                 }
+                let Ok(handle) = tcp.try_clone() else { continue };
+                let Some(slot) = slots.lock().unwrap().take(from.ip(), handle, Instant::now()) else { continue };
                 next += 1;
-                let (id, config, state, emit, open) = (format!("g{next}-{port}"), config.clone(), state.clone(), emit.clone(), open.clone());
-                open.fetch_add(1, Ordering::Relaxed);
+                let (id, config, state, emit, slots) = (format!("g{next}-{port}"), config.clone(), state.clone(), emit.clone(), slots.clone());
                 std::thread::spawn(move || {
-                    if serve(tcp, &id, config, &state, &emit).is_none() {
+                    let admit = || slots.lock().unwrap().admit(slot);
+                    if serve(tcp, &id, config, &state, &emit, &admit).is_none() {
                         let mut state = state.lock().unwrap();
                         let entry = state.failures.entry(from.ip()).or_insert((0, Instant::now()));
                         entry.0 += 1;
                     }
-                    open.fetch_sub(1, Ordering::Relaxed);
+                    slots.lock().unwrap().release(slot);
                 });
             }
         });
@@ -270,7 +275,14 @@ fn timeouts(tcp: &TcpStream, read: Duration) -> io::Result<()> {
 }
 
 /// `None` yanlış bir deneme demektir: el sıkışma ya da anahtar tutmadı.
-fn serve(tcp: TcpStream, id: &str, config_tls: Arc<ServerConfig>, state: &Mutex<State>, emit: &Emit) -> Option<()> {
+fn serve(
+    tcp: TcpStream,
+    id: &str,
+    config_tls: Arc<ServerConfig>,
+    state: &Mutex<State>,
+    emit: &Emit,
+    admit: &dyn Fn() -> bool,
+) -> Option<()> {
     tcp.set_nonblocking(false).ok()?;
     timeouts(&tcp, Duration::from_secs(5)).ok()?;
     let stream = StreamOwned::new(ServerConnection::new(config_tls).ok()?, tcp);
@@ -297,6 +309,10 @@ fn serve(tcp: TcpStream, id: &str, config_tls: Arc<ServerConfig>, state: &Mutex<
             let _ = socket.flush();
             return None;
         };
+        // Konuk yerleri doluysa bu yanlış bir deneme sayılmaz.
+        if !admit() {
+            return Some(());
+        }
         state.peers.insert(id.to_owned(), Peer { room: grant.room.clone(), outbox: sender.clone() });
         (grant, sender)
     };
@@ -443,7 +459,8 @@ fn enter(id: &str, code: &str, state: &Mutex<State>, emit: &Emit) -> Result<(), 
     let (sender, receiver) = channel();
     state.lock().unwrap().peers.insert(id.to_owned(), Peer { room: String::new(), outbox: sender });
     timeouts(&socket.get_ref().sock, Duration::from_millis(20)).map_err(|_| lost)?;
-    emit(json!({ "t": "open", "id": id, "room": hello["room"], "write": hello["write"] }));
+    let host: String = fingerprint.iter().map(|byte| format!("{byte:02x}")).collect();
+    emit(json!({ "t": "open", "id": id, "room": hello["room"], "write": hello["write"], "host": host }));
     let reason = pump(socket, id, receiver, emit);
     state.lock().unwrap().peers.remove(id);
     emit(json!({ "t": "gone", "id": id, "reason": reason }));

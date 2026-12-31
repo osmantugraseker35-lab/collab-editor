@@ -16,3 +16,12 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = 
 export function ink(agent: number): string {
   return `ink${agent % 6}`;
 }
+
+/** Kapatılana kadar sayfanın üstünde duran uyarı. Aynısı bir kez gösterilir. */
+export function warn(text: string, close: string): void {
+  const place = globalThis.document?.getElementById('main');
+  if (!place || [...document.querySelectorAll('.warning span')].some((shown) => shown.textContent === text)) return;
+  const box = h('p', { class: 'warning problem', role: 'alert' }, h('span', {}, text), ' ',
+    h('button', { type: 'button', onclick: () => box.remove() }, close));
+  place.before(box);
+}

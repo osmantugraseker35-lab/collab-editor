@@ -3,11 +3,11 @@ import { split } from '../sync/protocol.ts';
 import { Link } from '../sync/link.ts';
 import { titleFrom } from '../sync/title.ts';
 import { accountName, login, openSharing, SERVERLESS } from './account.ts';
-import { h, ink } from './dom.ts';
+import { h, ink, warn } from './dom.ts';
 import { difference, openEditor, type Person } from './editor.ts';
 import { EXE, hold, openShare, wireFor, type Wire as ExeWire } from './exe.ts';
 import { t, translate } from './i18n.ts';
-import { LocalCopy, remember } from './storage.ts';
+import { LocalCopy, remember, warnBroken } from './storage.ts';
 import { openVersions, Versions } from './versions.ts';
 
 const NAME = 'ad';
@@ -16,6 +16,7 @@ const RETRY_LIMIT_MS = 15_000;
 /** Sunucunun kapanış kodları. */
 const FORBIDDEN = 4403;
 const DELETED = 4410;
+const REJECTED = 1008;
 
 function parsePerson(text: string): Person | null {
   try {
@@ -45,6 +46,7 @@ export async function openPage(main: HTMLElement, room: string, actions: PageAct
   } catch (error) {
     // Gizli pencerede depolama kapalı olabilir, belge yine de sunucuyla çalışır.
     console.warn('yerel kopya açılamadı', error);
+    if (error instanceof Error && error.name === 'FormatError') warnBroken();
   }
   if (start && doc.length === 0) doc.insert(0, start);
   remember(room, titleFrom(doc.pieces()));
@@ -125,6 +127,7 @@ export async function openPage(main: HTMLElement, room: string, actions: PageAct
         show();
       },
       connection(reason: string, code: number) {
+        if (code === REJECTED) warn(t('rejected', { why: translate(reason) }), t('close'));
         trouble = reason;
         closedWith = code;
         people.clear();

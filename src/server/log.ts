@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { crc32 } from 'node:zlib';
 
 const HEADER = 8;
@@ -6,23 +6,27 @@ const HEADER = 8;
 /**
  * 1.0 sürümünün belge günlüğünü okur. Kayıt: boy, CRC-32, veri.
  *
- * Yazılırken kesilmiş son kayıt atılır. Onun için kimseye "kaydedildi" denmemiştir, istemcide hâlâ durur.
+ * Bozuk yer atlanıp sonraki sağlam kayıt aranır. `lost` hiçbir kayda ait olmayan bayt sayısıdır.
  */
-export async function readLog(path: string): Promise<Uint8Array[]> {
+export async function readLog(path: string): Promise<{ updates: Uint8Array[]; lost: number }> {
   const data = await readFile(path);
   const updates: Uint8Array[] = [];
   let at = 0;
-  while (at + HEADER <= data.length) {
+  let lost = 0;
+  while (at + HEADER < data.length) {
     const end = at + HEADER + data.readUInt32LE(at);
-    if (end > data.length) break;
-    const update = data.subarray(at + HEADER, end);
-    if (crc32(update) !== data.readUInt32LE(at + 4)) break;
-    updates.push(update);
-    at = end;
+    // Güncellemeler sürüm baytıyla başlar, bu da aramayı kısaltır.
+    const version = data[at + HEADER];
+    if (end <= data.length && (version === 1 || version === 2)) {
+      const update = data.subarray(at + HEADER, end);
+      if (crc32(update) === data.readUInt32LE(at + 4)) {
+        updates.push(update);
+        at = end;
+        continue;
+      }
+    }
+    at++;
+    lost++;
   }
-  if (at < data.length) {
-    console.warn(`${path}: sondaki ${data.length - at} bayt okunamadı, .kesilen dosyasına ayrıldı`);
-    await writeFile(`${path}.kesilen`, data.subarray(at));
-  }
-  return updates;
+  return { updates, lost: lost + data.length - at };
 }

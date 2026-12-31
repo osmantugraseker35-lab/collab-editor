@@ -1,6 +1,6 @@
 import { FormatError } from '../crdt/bytes.ts';
 import { Doc } from '../crdt/doc.ts';
-import { decodeOps } from '../crdt/update.ts';
+import { decodeOps, type Vector } from '../crdt/update.ts';
 import { decodeMessage, encodeMessage, Parts, type Message } from './protocol.ts';
 
 export interface Connection {
@@ -19,16 +19,33 @@ export interface Person {
   readonly user: string;
 }
 
-const PENDING_LIMIT = 10_000;
+/** Bir bağlantının eksiği gelmemiş işlemleri için ayrılan yer. */
+const PENDING_BYTES = 4 << 20;
+/** Parçalardan birleşen tek bir iletinin boyu. Belge bundan büyük olabilir, birden çok iletiyle gelir. */
+const MESSAGE_BYTES = 64 << 20;
+const PART_TIMEOUT_MS = 60_000;
+
+interface Held {
+  updates: Uint8Array[];
+  bytes: number;
+  needs: Vector;
+}
 
 /** Bir belgeye bağlı olanların buluştuğu yer. Sunucuda da sayfadaki ağ deneyinde de aynı kod çalışır. */
 export class Room {
   readonly doc = new Doc();
-  /** Boyut sınırını aşan belge okunur ve kısaltılabilir, uzatılamaz. */
-  full = false;
+  /** Belgenin kayıttaki boyu bunu geçemez. Geçmiş belge okunur ve kısaltılabilir. */
+  limit = Infinity;
+  /** Belgenin yaklaşık boyu; sınıra yaklaşınca yeniden ölçülür. */
+  #bytes = 0;
   /** Parçalardan birleşen ileti bundan büyük olamaz. */
-  messageLimit = Infinity;
-  readonly #parts = new Map<Connection, Parts>();
+  messageLimit = MESSAGE_BYTES;
+  /** Yeni parça gelmeden bu kadar geçerse yarım ileti atılır. */
+  partTimeoutMs = PART_TIMEOUT_MS;
+  pendingLimit = PENDING_BYTES;
+  readonly #parts = new Map<Connection, { parts: Parts; timer?: ReturnType<typeof setTimeout> }>();
+  /** Eksiği olan işlemler gönderenin yanında bekler, ortak belgeye girmez; bağlantıyla birlikte atılır. */
+  readonly #held = new Map<Connection, Held>();
   readonly #people = new Map<Connection, Person | null>();
   /** Bu belgeye başka süreçlerden bağlı olanlar. */
   readonly #elsewhere = new Map<number, Person>();
@@ -44,6 +61,14 @@ export class Room {
     this.#moved = moved;
     // Sunucunun silinmiş metne ihtiyacı yok, geri almak isteyen kopya kendi metnini saklar.
     this.doc.forget = true;
+  }
+
+  get full(): boolean {
+    return this.#bytes > this.limit;
+  }
+
+  measure(bytes: number): void {
+    this.#bytes = bytes;
   }
 
   get size(): number {
@@ -70,7 +95,9 @@ export class Room {
     const before = this.doc.vector();
     this.doc.apply(update);
     const accepted = this.doc.encode(before);
-    if (accepted) this.#broadcast(encodeMessage({ kind: 'update', update: accepted }));
+    if (!accepted) return;
+    this.#broadcast(encodeMessage({ kind: 'update', update: accepted }));
+    this.#retry();
   }
 
   /** Başka sürece bağlı birinin imleci. */
@@ -83,7 +110,8 @@ export class Room {
   leave(connection: Connection): void {
     const person = this.#people.get(connection);
     this.#people.delete(connection);
-    this.#parts.delete(connection);
+    this.#forgetParts(connection);
+    this.#held.delete(connection);
     if (person) this.#announce({ agent: person.agent, text: '', user: '' });
   }
 
@@ -98,24 +126,40 @@ export class Room {
       if (message.kind !== 'part') this.#handle(connection, message);
       else this.#gather(connection, message);
     } catch (error) {
-      if (!(error instanceof FormatError)) throw error;
-      connection.reject(error.message);
+      this.#refuse(connection, error);
     }
+  }
+
+  /** Bozuk ya da aşırı veri yalnızca gönderenin bağlantısını kapatır. */
+  #refuse(connection: Connection, error: unknown): void {
+    this.#forgetParts(connection);
+    this.#held.delete(connection);
+    if (!(error instanceof FormatError)) console.error('ileti işlenemedi', error);
+    connection.reject(error instanceof FormatError ? error.message : 'ileti işlenemedi');
   }
 
   #gather(connection: Connection, part: Message & { kind: 'part' }): void {
     // Yazamayanın büyük bir şey göndermesine gerek yok, bellekte biriktirilmez.
     if (!connection.write) {
-      this.#parts.delete(connection);
+      this.#forgetParts(connection);
       return;
     }
-    let parts = this.#parts.get(connection);
-    if (!parts) this.#parts.set(connection, (parts = new Parts()));
-    if (parts.size + part.data.length > this.messageLimit) throw new FormatError('belge boyut sınırını aştı');
-    const whole = parts.add(part);
-    if (!whole) return;
+    let held = this.#parts.get(connection);
+    if (!held) this.#parts.set(connection, (held = { parts: new Parts() }));
+    clearTimeout(held.timer);
+    if (held.parts.size + part.data.length > this.messageLimit) throw new FormatError('ileti boyut sınırını aştı');
+    const whole = held.parts.add(part);
+    if (!whole) {
+      held.timer = setTimeout(() => this.#refuse(connection, new FormatError('ileti yarım kaldı')), this.partTimeoutMs);
+      return;
+    }
     this.#parts.delete(connection);
     this.#handle(connection, decodeMessage(whole));
+  }
+
+  #forgetParts(connection: Connection): void {
+    clearTimeout(this.#parts.get(connection)?.timer);
+    this.#parts.delete(connection);
   }
 
   #handle(connection: Connection, message: Message): void {
@@ -151,17 +195,89 @@ export class Room {
   #update(connection: Connection, update: Uint8Array): void {
     // İzni yeni kalkmış olabilir, yoldaki güncellemesi için bağlantısı kesilmez.
     if (!connection.write) return;
-    if (this.full && grows(update)) throw new FormatError('belge boyut sınırını aştı');
+    // Sınırı aşan ilk güncelleme alınır, ondan sonrası belgeyi uzatamaz.
+    if (this.full && this.#grows(update)) {
+      this.#bytes = this.doc.encode()?.length ?? 0;
+      if (this.full) throw new FormatError('belge boyut sınırını aştı');
+    }
+    if (this.#apply(connection, [update])) this.#retry();
+  }
+
+  /** Uygulanabilenler belgeye girip dağıtılır, eksiği olanlar `connection` adına bekletilir. */
+  #apply(connection: Connection, updates: Uint8Array[]): boolean {
     const before = this.doc.vector();
+    let rest: ReturnType<Doc['takePending']> = null;
+    let accepted: Uint8Array | null = null;
     try {
-      this.doc.apply(update);
+      for (const update of updates) this.doc.apply(update);
     } finally {
-      const accepted = this.doc.encode(before);
+      rest = this.doc.takePending();
+      accepted = this.doc.encode(before);
+      this.#bytes += accepted?.length ?? 0;
       if (accepted) this.#broadcast(encodeMessage({ kind: 'update', update: accepted }), connection);
       // Yeni bir şey çıkmasa da onay gider: aynı işlemi daha önce bir başkası getirmiş olabilir.
       this.#confirm(connection, accepted);
     }
-    if (this.doc.pending > PENDING_LIMIT) throw new FormatError('çok fazla eksik işlem');
+    if (rest) this.#hold(connection, rest);
+    return accepted !== null;
+  }
+
+  #hold(connection: Connection, { update, needs }: { update: Uint8Array; needs: Vector }): void {
+    let held = this.#held.get(connection);
+    if (!held) this.#held.set(connection, (held = { updates: [], bytes: 0, needs: new Map() }));
+    held.updates.push(update);
+    held.bytes += update.length;
+    for (const [agent, seq] of needs) held.needs.set(agent, Math.min(seq, held.needs.get(agent) ?? seq));
+    if (held.bytes > this.pendingLimit) throw new FormatError('çok fazla eksik işlem');
+  }
+
+  /** Belge ilerledi, bekleyenlerden eksiği tamamlananlar yeniden denenir. */
+  #retry(): void {
+    for (let moved = true; moved; ) {
+      moved = false;
+      const vector = this.doc.vector();
+      for (const [connection, held] of this.#held) {
+        if (![...held.needs].some(([agent, seq]) => (vector.get(agent) ?? 0) > seq)) continue;
+        this.#held.delete(connection);
+        try {
+          if (this.#apply(connection, held.updates)) moved = true;
+        } catch (error) {
+          this.#refuse(connection, error);
+        }
+      }
+    }
+  }
+
+  /** Yazdığı sildiğinden çok mu? Yalnızca gerçekten var olacak ya da yok olacak karakterler sayılır. */
+  #grows(update: Uint8Array): boolean {
+    const ops = decodeOps(update);
+    const known = this.doc.vector();
+    const added = new Map<number, [number, number][]>();
+    const removed = new Map<number, [number, number][]>();
+    const push = (map: typeof added, agent: number, from: number, to: number) => {
+      let ranges = map.get(agent);
+      if (!ranges) map.set(agent, (ranges = []));
+      ranges.push([from, to]);
+    };
+    for (const op of ops) {
+      if (op.kind === 'insert') {
+        const from = Math.max(op.seq, known.get(op.agent) ?? 0);
+        const to = op.seq + (op.gone ?? op.text.length);
+        if (to > from) push(added, op.agent, from, to);
+      } else {
+        const from = op.step === 1 ? op.target.seq : op.target.seq - op.length + 1;
+        push(removed, op.target.agent, from, from + op.length);
+      }
+    }
+    let change = 0;
+    for (const ranges of added.values()) for (const [from, to] of merge(ranges)) change += to - from;
+    for (const [agent, ranges] of removed) {
+      for (const [from, to] of merge(ranges)) {
+        change -= this.doc.visibleIn(agent, from, to);
+        for (const [a, b] of merge(added.get(agent) ?? [])) change -= Math.max(0, Math.min(to, b) - Math.max(from, a));
+      }
+    }
+    return change > 0;
   }
 
   #confirm(connection: Connection, update: Uint8Array | null): void {
@@ -184,9 +300,13 @@ export class Room {
   }
 }
 
-/** Yazdığı sildiğinden çok mu? */
-function grows(update: Uint8Array): boolean {
-  let change = 0;
-  for (const op of decodeOps(update)) change += op.kind === 'insert' ? op.text.length : -op.length;
-  return change > 0;
+/** Üst üste binen aralıkları birleştirir. */
+function merge(ranges: [number, number][]): [number, number][] {
+  const merged: [number, number][] = [];
+  for (const [from, to] of ranges.toSorted((a, b) => a[0] - b[0])) {
+    const last = merged.at(-1);
+    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
+    else merged.push([from, to]);
+  }
+  return merged;
 }

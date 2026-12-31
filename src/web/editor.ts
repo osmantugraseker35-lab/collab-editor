@@ -163,6 +163,9 @@ export function difference(before: string, after: string): { from: number; to: n
   while (from < limit && before[from] === after[from]) from++;
   let end = 0;
   while (end < limit - from && before.at(-1 - end) === after.at(-1 - end)) end++;
+  // Emoji gibi iki birimlik karakterlerin ortasından bölünmez.
+  if (from > 0 && /[\ud800-\udbff]/.test(before[from - 1])) from--;
+  if (end > 0 && /[\udc00-\udfff]/.test(before[before.length - end])) end--;
   return { from, to: before.length - end, insert: after.slice(from, after.length - end) };
 }
 

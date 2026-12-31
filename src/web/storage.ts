@@ -2,13 +2,30 @@ import { Doc } from '../crdt/doc.ts';
 import type { Vector } from '../crdt/update.ts';
 import { titleFrom } from '../sync/title.ts';
 import { dropVersions } from './versions.ts';
+import { warn } from './dom.ts';
 import { EXE, fromBase64, toBase64 } from './exe.ts';
+import { t } from './i18n.ts';
 
 const COMPACT_AFTER = 50;
 const LIST = 'belgeler';
 const LIST_LIMIT = 30;
 /** Masaüstünde belgenin kopyası tek kayıttır, kabuk şifreleyip dosyaya yazar. */
-const DOC = 'beraber-belge:';
+export const DOC = 'beraber-belge:';
+const BROKEN = 'beraber-bozuk:';
+
+let unreadable = false;
+/** Bu açılışta okunamayıp kenara alınan kayıt var mı? */
+export const broken = () => unreadable || localStorage.getItem('_bozuk') !== null;
+
+export const warnBroken = () => warn(t('brokenRecord'), t('close'));
+
+/** Okunamayan kayıt başka adla saklanır, yerine yenisi yazılabilir. */
+function setAside(key: string, name: string, value: string): void {
+  localStorage.setItem(`${BROKEN}${name}:${Date.now()}`, value);
+  localStorage.removeItem(key);
+  unreadable = true;
+  warnBroken();
+}
 
 export interface Recent {
   readonly room: string;
@@ -17,9 +34,12 @@ export interface Recent {
 
 /** Bu tarayıcıda açılmış belgeler, sonuncusu başta. Adresi kaybolan belge buradan bulunur. */
 export function documents(): Recent[] {
+  let saved: string | null = null;
   try {
-    return JSON.parse(localStorage.getItem(LIST) ?? '[]') as Recent[];
+    saved = localStorage.getItem(LIST);
+    return JSON.parse(saved ?? '[]') as Recent[];
   } catch {
+    if (saved !== null) setAside(LIST, LIST, saved);
     return [];
   }
 }
@@ -60,6 +80,12 @@ function done<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
+const opened = new Set<LocalCopy>();
+// Pencere kapanırken ekranda olmayan belgelerin bekleyen kaydı da yazılır.
+globalThis.addEventListener?.('pagehide', () => {
+  for (const copy of opened) copy.save();
+});
+
 /** Belgenin bu tarayıcıdaki kopyası. Bağlantı yokken yazılanlar sayfa kapansa da kalır. */
 export class LocalCopy {
   /** Masaüstünde yok. */
@@ -78,6 +104,7 @@ export class LocalCopy {
   static async open(room: string, doc: Doc): Promise<LocalCopy> {
     const copy = new LocalCopy(EXE ? null : await openDatabase(), room, doc);
     await copy.#load();
+    opened.add(copy);
     doc.subscribe(() => {
       // Masaüstünde her kayıt belgenin tamamıdır, biraz daha seyrek yazılır.
       copy.#timer ??= setTimeout(() => copy.save(), EXE ? 800 : 300);
@@ -112,7 +139,12 @@ export class LocalCopy {
     if (!saved) return;
     const stored = new Doc();
     stored.forget = true;
-    stored.apply(fromBase64(saved));
+    try {
+      stored.apply(fromBase64(saved));
+    } catch {
+      setAside(DOC + this.#room, this.#room, saved);
+      return;
+    }
     const snapshot = stored.encode();
     if (!snapshot) return;
     // Önceki açılışta silinenlerin metni dosyadan da çıkar.
@@ -132,7 +164,13 @@ export class LocalCopy {
     remember(this.#room, titleFrom(this.#doc.pieces()));
   }
 
+  /** Son yazma diske inmedi, sonraki kayıt belgenin tamamını yeniden yazsın. */
+  invalidate(): void {
+    this.#written = new Map();
+  }
+
   close(): void {
+    opened.delete(this);
     this.save();
     this.#database?.close();
   }

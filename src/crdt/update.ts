@@ -39,6 +39,14 @@ const HAS_RIGHT = 4;
 const GONE = 8;
 /** Konumlar yazarların toplamıdır, toplam da 2^53'ün altında kalmalı. */
 const SEQ_LIMIT = 2 ** 44;
+/** Bir iletideki yazar sayısı. Fazlası belleği ve `Map` sınırını zorlar. */
+const AGENT_LIMIT = 1_000_000;
+
+function count(reader: Reader): number {
+  const value = reader.number();
+  if (value > AGENT_LIMIT) throw new FormatError('çok fazla yazar');
+  return value;
+}
 
 /**
  * Güncelleme: sürüm, yazar tablosu, sonra yazar başına art arda işlemler. İşlemlerin sıra numarası
@@ -91,7 +99,7 @@ export function decodeOps(bytes: Uint8Array): Op[] {
   const reader = new Reader(bytes);
   if (!VERSIONS.includes(reader.number())) throw new FormatError('bilinmeyen sürüm');
   const agents: number[] = [];
-  for (let left = reader.number(); left > 0; left--) agents.push(reader.number());
+  for (let left = count(reader); left > 0; left--) agents.push(reader.number());
   if (new Set(agents).size !== agents.length) throw new FormatError('yazar tablosunda tekrar var');
 
   const agent = () => {
@@ -143,7 +151,7 @@ export function encodeVector(vector: Vector): Uint8Array<ArrayBuffer> {
 export function decodeVector(bytes: Uint8Array): Vector {
   const reader = new Reader(bytes);
   const vector: Vector = new Map();
-  for (let left = reader.number(); left > 0; left--) vector.set(reader.number(), reader.number());
+  for (let left = count(reader); left > 0; left--) vector.set(reader.number(), reader.number());
   if (!reader.done) throw new FormatError('fazladan veri');
   return vector;
 }

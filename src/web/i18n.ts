@@ -158,6 +158,8 @@ export const en = {
   mismatch: 'The other computer does not match the code. The code is wrong or someone is in between.',
   revoked: 'This code is no longer valid. Ask for a new one.',
   shareFailed: 'Could not start sharing: {reason}',
+  rejected: 'Your changes were not accepted: {why}. They are kept on this device.',
+  brokenRecord: 'A record on this device could not be read. It was set aside, not overwritten.',
 };
 
 export type Key = keyof typeof en;
@@ -312,6 +314,8 @@ export const tr: Record<Key, string> = {
   mismatch: 'Karşıdaki bilgisayar kodla uyuşmuyor. Kod yanlış ya da araya biri girmiş.',
   revoked: 'Bu kod artık geçerli değil. Paylaşandan yenisini iste.',
   shareFailed: 'Paylaşım açılamadı: {reason}',
+  rejected: 'Yazdıkların kabul edilmedi: {why}. Bu cihazda duruyorlar.',
+  brokenRecord: 'Bu cihazdaki bir kayıt okunamadı. Üzerine yazılmadı, kenara ayrıldı.',
 };
 
 const fill = (text: string, values: Record<string, string | number>) =>
@@ -348,6 +352,9 @@ const SERVER: [string, string][] = [
   ['yazar kimliği bağlantı sırasında değişti', 'the author identity changed during the connection'],
   ['bu ileti sunucuya gönderilmez', 'this message is not sent to the server'],
   ['çok fazla eksik işlem', 'too many missing operations'],
+  ['ileti boyut sınırını aştı', 'the message is over the size limit'],
+  ['ileti yarım kaldı', 'the message was not completed'],
+  ['ileti işlenemedi', 'the message could not be processed'],
 ];
 
 const patterns = SERVER.map(([from, to]) => {
