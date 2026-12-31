@@ -546,7 +546,7 @@ mod tests {
         let mut wrong = fingerprint;
         wrong[0] ^= 1;
         guest.join("c2".into(), invitation(&ips, addresses[0].port(), &wrong, &token));
-        assert!(next(&at_guest, "fail")["reason"].as_str().unwrap().contains("uyuşmuyor"));
+        assert_eq!(next(&at_guest, "fail")["reason"], "mismatch");
         let mut other = token;
         other[0] ^= 1;
         guest.join("c3".into(), invitation(&ips, addresses[0].port(), &fingerprint, &other));
