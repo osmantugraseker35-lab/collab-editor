@@ -1,0 +1,178 @@
+import { Doc, type Anchor } from '../crdt/doc.ts';
+import { Room } from '../sync/room.ts';
+import { h, ink } from './dom.ts';
+import { openEditor, type Person } from './editor.ts';
+import { FakeNetwork, type FakeCable } from './network.ts';
+import { documents } from './storage.ts';
+
+const PEOPLE = ['Ayşe', 'Berk', 'Ceren'];
+const START = 'Toplantı notu: salonda buluşuyoruz.';
+/** İç yapı listesinde en çok bu kadar parça gösterilir. */
+const SPAN_LIMIT = 300;
+
+interface Desk {
+  readonly name: string;
+  readonly doc: Doc;
+  readonly cable: FakeCable;
+  readonly people: Map<number, Person>;
+  readonly editor: ReturnType<typeof openEditor>;
+  readonly toggle: HTMLButtonElement;
+  readonly element: HTMLElement;
+}
+
+/** Üç kopyanın aynı sayfada, ayarlanabilir bir ağ üzerinden eşitlendiği deney. */
+export function openLab(main: HTMLElement): () => void {
+  document.title = 'beraber';
+  let closed = false;
+  let frame = 0;
+  const refresh = () => {
+    frame ||= requestAnimationFrame(() => {
+      frame = 0;
+      if (!closed) show();
+    });
+  };
+  const room = new Room();
+  const network = new FakeNetwork(room, refresh);
+  network.latency = 150;
+  // Renkler ayrı düşsün diye kimlikler elle verilir. Ortak metni dördüncü bir yazar yazmıştır.
+  const seed = new Doc(3);
+  seed.insert(0, START);
+  const base = seed.encode()!;
+  room.doc.apply(base);
+
+  const desks = PEOPLE.map((name, i) => openDesk(name, i));
+  const status = h('p', { class: 'status', role: 'status' });
+  const latency = h('input', { type: 'range', min: 0, max: 2000, step: 50, value: network.latency, oninput: () => {
+    network.latency = latency.valueAsNumber;
+    delay.textContent = `${network.latency} ms`;
+  } });
+  const delay = h('output', {}, `${network.latency} ms`);
+  const play = h('button', { type: 'button', class: 'primary', onclick: () => void demonstrate() }, 'Örneği oynat');
+  const owner = h('select', { onchange: refresh }, ...PEOPLE.map((name, i) => h('option', { value: i }, name)));
+  const inside = h('p', { class: 'inside' });
+  const recent = documents();
+
+  main.replaceChildren(
+    h('section', { class: 'intro' },
+      h('h1', {}, 'Üç kişi, tek metin, kopuk bağlantı'),
+      h('p', {}, 'Üç kutuya da yaz. Birinin bağlantısını kes, yazmaya devam et, sonra geri bağla: kimsenin yazdığı kaybolmaz ve üç metin yine aynı olur.'),
+      h('div', { class: 'controls' }, play, h('label', {}, 'Gecikme ', latency, delay)),
+    ),
+    h('div', { class: 'desks' }, ...desks.map((desk) => desk.element)),
+    status,
+    h('section', {},
+      h('h2', {}, 'Belgenin içi'),
+      h('p', {}, 'Her harfin değişmeyen bir kimliği vardır, rengi yazarını gösterir. Silinen harf yerinde kalır; biri çevrimdışıyken onun yanına yazmış olabilir.'),
+      h('label', {}, 'Kimin kopyası ', owner),
+      inside,
+    ),
+    recent.length > 0 && h('section', {},
+      h('h2', {}, 'Bu tarayıcıdaki belgeler'),
+      h('ul', { class: 'documents' }, ...recent.map(({ room, title }) => h('li', {}, h('a', { href: `#/${room}` }, title || 'Boş belge')))),
+    ) || '',
+  );
+  for (const desk of desks) desk.cable.connect();
+  show();
+
+  function openDesk(name: string, i: number): Desk {
+    const doc = new Doc(i);
+    doc.apply(base);
+    const people = new Map<number, Person>();
+    const cable = network.attach(doc, {
+      presence(agent, text) {
+        if (text) people.set(agent, JSON.parse(text) as Person);
+        else people.delete(agent);
+        editor.refreshPeople();
+      },
+    });
+    const paper = h('div', { class: 'paper' });
+    const editor = openEditor({
+      parent: paper,
+      doc,
+      label: `${name} yazıyor`,
+      people,
+      moved: (anchor: Anchor, head: Anchor) => {
+        cable.link.presence = JSON.stringify({ name, anchor, head } satisfies Person);
+      },
+    });
+    const toggle = h('button', { type: 'button', onclick: () => {
+      if (cable.connected) cut(desk);
+      else cable.connect();
+      refresh();
+    } });
+    const element = h('section', { class: 'desk' }, h('div', { class: 'desk-head' }, h('h2', { class: ink(i) }, name), toggle), paper);
+    doc.subscribe(refresh);
+    const desk: Desk = { name, doc, cable, people, editor, toggle, element };
+    return desk;
+  }
+
+  function cut(desk: Desk): void {
+    desk.cable.disconnect();
+    desk.people.clear();
+    desk.editor.refreshPeople();
+  }
+
+  function show(): void {
+    for (const { cable, toggle, element, name } of desks) {
+      toggle.textContent = cable.connected ? 'Bağlantıyı kes' : 'Yeniden bağla';
+      toggle.ariaLabel = `${name}: ${toggle.textContent}`;
+      element.classList.toggle('offline', !cable.connected);
+    }
+    const offline = desks.filter(({ cable }) => !cable.connected).map(({ name }) => name);
+    const same = new Set(desks.map(({ doc }) => doc.toString())).size === 1;
+    const text = same
+      ? 'Üç metin aynı.'
+      : offline.length > 0
+        ? `Metinler farklı, bağlantısı kopuk: ${offline.join(', ')}.`
+        : 'Metinler farklı, değişiklikler yolda.';
+    if (status.textContent !== text) status.textContent = text;
+    status.classList.toggle('same', same);
+
+    const spans = [...desks[Number(owner.value)].doc.spans()];
+    inside.replaceChildren(
+      ...spans.slice(0, SPAN_LIMIT).map(({ agent, seq, text, deleted }) => {
+        const author = PEOPLE[agent] ?? 'Başlangıç metni';
+        const title = `${author}, ${seq}–${seq + text.length - 1}${deleted ? ', silinmiş' : ''}`;
+        return h(deleted ? 'del' : 'span', { class: ink(agent), title }, text);
+      }),
+      spans.length > SPAN_LIMIT ? ` … ve ${spans.length - SPAN_LIMIT} parça daha` : '',
+    );
+  }
+
+  /** Bağlantıları keser, üçüne aynı yere yazdırır, geri bağlar. */
+  async function demonstrate(): Promise<void> {
+    play.disabled = true;
+    const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    for (const desk of desks) cut(desk);
+    refresh();
+    await pause(500);
+    const lines = ['yarın saat 10’da ', 'yeni ofiste ', 'sunumla birlikte '];
+    // Yeri metnin içinden bulunur, kullanıcı arada yazmış olabilir.
+    const starts = desks.map(({ doc }) => {
+      const at = doc.toString().indexOf(': ');
+      return at < 0 ? doc.length : at + 2;
+    });
+    for (let i = 0; i < Math.max(...lines.map((line) => line.length)) && !closed; i++) {
+      for (const [d, { doc, editor }] of desks.entries()) {
+        const insert = lines[d][i];
+        const from = Math.min(starts[d] + i, doc.length);
+        if (insert) editor.view.dispatch({ changes: { from, insert }, selection: { anchor: from + 1 } });
+      }
+      await pause(70);
+    }
+    await pause(900);
+    if (closed) return;
+    for (const desk of desks) desk.cable.connect();
+    refresh();
+    play.disabled = false;
+  }
+
+  return () => {
+    closed = true;
+    for (const { cable, editor } of desks) {
+      cable.disconnect();
+      cable.link.dispose();
+      editor.destroy();
+    }
+  };
+}

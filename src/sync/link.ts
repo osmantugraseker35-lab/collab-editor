@@ -68,6 +68,11 @@ export class Link {
     if (this.#open) this.#sendPresence();
   }
 
+  /** Sunucu yokken ayrıldığını diğerlerine bu kopya haber verir. */
+  farewell(): void {
+    if (this.#open) this.#send(encodeMessage({ kind: 'presence', agent: this.#doc.agent, text: '' }));
+  }
+
   receive(bytes: Uint8Array): void {
     const message = decodeMessage(bytes);
     switch (message.kind) {
