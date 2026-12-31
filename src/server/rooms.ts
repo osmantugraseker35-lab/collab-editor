@@ -139,7 +139,11 @@ export class Rooms {
       open.size += update.length;
     }
     if (updates.length === 1) open.base = open.size;
-    this.#measure(open, room.doc.encode()?.length ?? 0);
+    const { documentBytes } = this.#options;
+    if (documentBytes < Infinity) {
+      room.messageLimit = documentBytes + 2 ** 20;
+      this.#measure(open, room.doc.encode()?.length ?? 0);
+    }
     for (const person of this.#presence.load(name)) room.meet(person);
     this.#rooms.set(name, open);
     this.#schedule(name, open);

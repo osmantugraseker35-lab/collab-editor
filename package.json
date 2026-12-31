@@ -1,6 +1,6 @@
 {
   "name": "beraber",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "Birlikte ve çevrimdışı yazılabilen metin düzenleyici, CRDT'si sıfırdan",
   "type": "module",

@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { extname, join } from 'node:path';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
+import { PART_SIZE, partAt } from '../sync/protocol.ts';
 import type { Room } from '../sync/room.ts';
 import { Accounts } from './accounts.ts';
 import { createApi, sameOrigin, sessionToken, type ApiOptions } from './api.ts';
@@ -37,6 +38,8 @@ const SECURITY = {
 const PATH = '/esitle/';
 const API = '/api/';
 const PING_MS = 30_000;
+/** En büyük ileti dışında bu kadar birikmişi olan bağlantı kesilir. */
+const BACKLOG = 64 << 20;
 
 export interface Server {
   readonly port: number;
@@ -55,8 +58,8 @@ export async function startServer(options: ServerOptions): Promise<Server> {
     if (path.startsWith(API)) void api(request, response, path.slice(API.length));
     else servePage(pages, request, response);
   });
-  // Belgenin tamamı tek iletide gidebilir.
-  const sockets = new WebSocketServer({ noServer: true, maxPayload: options.documentBytes + 2 ** 20 });
+  // Büyük iletiler parça parça gelir.
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: PART_SIZE + 64 });
 
   http.on('upgrade', (request, socket, head) => {
     const name = request.url?.startsWith(PATH) ? request.url.slice(PATH.length) : '';
@@ -66,7 +69,13 @@ export async function startServer(options: ServerOptions): Promise<Server> {
       return;
     }
     const token = sessionToken(request);
-    sockets.handleUpgrade(request, socket, head, (ws) => serve(rooms, name, token, accounts, ws, options.documentBytes));
+    sockets.handleUpgrade(request, socket, head, (ws) => {
+      // Yavaş bağlantıda yoklamanın cevabı büyük iletinin arkasında kalır, gelen her şey yaşıyor demektir.
+      const alive = () => waiting.delete(ws);
+      ws.on('pong', alive);
+      ws.on('message', alive);
+      serve(rooms, name, token, accounts, ws);
+    });
   });
 
   const waiting = new WeakSet<WebSocket>();
@@ -78,7 +87,6 @@ export async function startServer(options: ServerOptions): Promise<Server> {
         continue;
       }
       waiting.add(ws);
-      ws.once('pong', () => waiting.delete(ws));
       ws.ping();
     }
   }, PING_MS);
@@ -102,19 +110,16 @@ export async function startServer(options: ServerOptions): Promise<Server> {
   };
 }
 
-function serve(rooms: Rooms, name: string, token: string | undefined, accounts: Accounts, ws: WebSocket, documentBytes: number): void {
-  // Bu kadar geride kalan bağlantı kesilir, yeniden bağlanınca eksiğini toplu alır.
-  const backlog = documentBytes * 2 + 2 ** 20;
+function serve(rooms: Rooms, name: string, token: string | undefined, accounts: Accounts, ws: WebSocket): void {
+  const outbox = sender(ws);
   const visitor: Visitor = {
     token,
     account: accounts.session(token),
     write: false,
     user: '',
-    send(bytes) {
-      if (ws.bufferedAmount > backlog) ws.terminate();
-      else ws.send(bytes);
-    },
+    send: outbox.send,
     reject(reason, code = 1008) {
+      outbox.clear();
       ws.close(code, reason);
     },
   };
@@ -131,6 +136,42 @@ function serve(rooms: Rooms, name: string, token: string | undefined, accounts: 
     console.error(`${name}: açılamadı`, error);
     ws.close(1011, 'belge açılamadı');
   }
+}
+
+/** İletileri sırasıyla, büyükleri parçalayarak ve soket boşaldıkça gönderir. */
+function sender(ws: WebSocket) {
+  let queue: Uint8Array<ArrayBuffer>[] = [];
+  let at = 0;
+  let queued = 0;
+  const clear = () => {
+    queue = [];
+    at = queued = 0;
+  };
+  const pump = () => {
+    while (queue.length > 0 && ws.readyState === ws.OPEN && ws.bufferedAmount < PART_SIZE) {
+      const message = queue[0];
+      const part = partAt(message, at);
+      at += PART_SIZE;
+      if (at >= message.length) {
+        queue.shift();
+        queued -= message.length;
+        at = 0;
+      }
+      ws.send(part, pump);
+    }
+  };
+  return {
+    send(message: Uint8Array<ArrayBuffer>): void {
+      queue.push(message);
+      queued += message.length;
+      // Kesilen bağlantı yeniden bağlanınca eksiğini toplu alır.
+      if (queued > BACKLOG && queued - queue.reduce((most, { length }) => Math.max(most, length), 0) > BACKLOG) {
+        clear();
+        ws.terminate();
+      } else pump();
+    },
+    clear,
+  };
 }
 
 /** Dosyalar açılışta belleğe alınır; istekteki yol dosya sistemine hiç dokunmaz. */

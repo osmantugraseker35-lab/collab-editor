@@ -1,4 +1,5 @@
 import { Doc, type Anchor } from '../crdt/doc.ts';
+import { split } from '../sync/protocol.ts';
 import { Link } from '../sync/link.ts';
 import { titleOf } from '../sync/title.ts';
 import { accountName, login, openSharing, SERVERLESS } from './account.ts';
@@ -228,7 +229,9 @@ function openSocket(room: string, doc: Doc, events: Events): Wire {
   let socket: WebSocket | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let wait = RETRY_MS;
-  const link = new Link(doc, (bytes) => socket?.send(bytes), events);
+  const link = new Link(doc, (bytes) => {
+    for (const part of split(bytes)) socket?.send(part);
+  }, events);
 
   const enter = () => {
     if (socket) return;

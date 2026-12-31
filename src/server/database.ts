@@ -17,7 +17,7 @@ export const busy = (error: unknown) => ((error as { errcode?: number }).errcode
  * Süreç öldürüldükten sonra WAL onarılırken ya da kip değiştirilirken SQLite beklemeden "meşgul" döner,
  * `timeout` burada işe yaramaz. Açılışta henüz iş yok, beklemek için durulabilir.
  */
-function connect(path: string, schema: string, durable: boolean): DatabaseSync {
+function connect(path: string, schema: string, durable: boolean, migrate?: (sql: DatabaseSync) => void): DatabaseSync {
   const since = Date.now();
   for (;;) {
     const sql = new DatabaseSync(path, { timeout: 5000 });
@@ -29,7 +29,9 @@ function connect(path: string, schema: string, durable: boolean): DatabaseSync {
         PRAGMA secure_delete = ON;
         PRAGMA foreign_keys = ON;
       `);
-      sql.exec(`BEGIN IMMEDIATE; ${schema}; COMMIT; PRAGMA busy_timeout = 100`);
+      sql.exec(`BEGIN IMMEDIATE; ${schema};`);
+      migrate?.(sql);
+      sql.exec('COMMIT; PRAGMA busy_timeout = 100');
       return sql;
     } catch (error) {
       sql.close();
@@ -53,8 +55,9 @@ export class Database {
   #poll: NodeJS.Timeout | undefined;
   #closed = false;
 
-  constructor(path: string, schema: string, durable: boolean) {
-    this.sql = connect(path, schema, durable);
+  /** `migrate` şemayla aynı işlemde çalışır, eski dosyayı yeni hâline getirir. */
+  constructor(path: string, schema: string, durable: boolean, migrate?: (sql: DatabaseSync) => void) {
+    this.sql = connect(path, schema, durable, migrate);
     this.#version = this.sql.prepare('PRAGMA data_version');
     this.#seen = this.#version.get()!.data_version;
   }

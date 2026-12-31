@@ -30,7 +30,7 @@ npm start
 | `--host` | `HOST` | `127.0.0.1` | |
 | `--veri` | `VERI` | `veri` | belgelerin ve hesapların klasörü |
 | `--surec` | `SUREC` | `1` | aynı portta çalışan süreç sayısı |
-| `--sinir` | `SINIR` | `32` | bir belgenin MB cinsinden sınırı |
+| `--sinir` | `SINIR` | yok | bir belgenin MB cinsinden sınırı |
 | `--kayit` | `KAYIT` | `acik` | `kapali` ise sayfadan hesap açılamaz |
 | `--misafir` | `MISAFIR` | `acik` | `kapali` ise hesapsız yeni belge açılamaz |
 | `--vekil` | `VEKIL=1` | kapalı | ters vekilin `X-Forwarded-For` ve `X-Forwarded-Proto` başlıklarına güvenir |
@@ -62,7 +62,9 @@ Sunucu silinen metni tutmaz, yalnızca uzunluğunu bilir. Yazılıp sonra siline
 
 ## Boyut sınırı
 
-Bir belge varsayılan olarak 32 MB olabilir (`--sinir`). Sınıra gelen belge okunur ve kısaltılabilir; kısaldıktan sonra yazmaya devam edilir.
+Belge boyutunun varsayılan sınırı yok, pratikte bellek ve disk belirler. Büyük belge ağda ve veritabanında parça parça taşınır. Tarayıcıda çok büyük metin yavaşlar, nereye kadar kullanılabildiği ölçülmedi.
+
+Herkese açık sunucuda `--sinir` ver, yoksa yazma izni olan biri sunucunun belleğini doldurabilir. Sınıra gelen belge okunur ve kısaltılabilir; kısaldıktan sonra yazmaya devam edilir.
 
 ## 1.0'dan geçiş
 

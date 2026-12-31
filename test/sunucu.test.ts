@@ -2,10 +2,12 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { crc32 } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { Doc } from '../src/crdt/doc.ts';
 import { encodeOps } from '../src/crdt/update.ts';
+import { split } from '../src/sync/protocol.ts';
 import { startServer, type Server, type ServerOptions } from '../src/server/server.ts';
 import { Store } from '../src/server/store.ts';
 import { Link } from '../src/sync/link.ts';
@@ -59,11 +61,18 @@ class Client {
   #url: string;
   #cookie: string;
   #stopped = false;
+  /** Bu kadar parça daha gönderince bağlantı kopar. */
+  cut = Infinity;
 
   constructor(port: number, room = ROOM, cookie = '') {
     this.#url = `ws://127.0.0.1:${port}/esitle/${room}`;
     this.#cookie = cookie;
-    this.link = new Link(this.doc, (bytes) => this.#socket!.send(bytes), {
+    this.link = new Link(this.doc, (bytes) => {
+      for (const part of split(bytes)) {
+        if (this.cut-- === 0) return this.#socket!.close();
+        this.#socket!.send(part);
+      }
+    }, {
       presence: (agent, text, user) => {
         if (text) this.people.set(agent, text);
         else this.people.delete(agent);
@@ -114,7 +123,7 @@ async function anywhere(text: string): Promise<string[]> {
   return found;
 }
 
-const until = (check: () => void | Promise<void>) => vi.waitFor(check, { timeout: 8000, interval: 5 });
+const until = (check: () => void | Promise<void>, timeout = 8000) => vi.waitFor(check, { timeout, interval: 5 });
 
 test('bağlananlar aynı metni görür, ayrılanın imleci kalkar', async () => {
   const { port } = await start();
@@ -283,6 +292,62 @@ test('4 MB sınırı kalktı: çok yazılıp silinen belge küçük kalır, büy
   b.doc.insert(0, 'son söz');
   await until(() => expect([b.link.saved, a.doc.length]).toEqual([true, 50 * page.length + 7]));
   expect([a.reasons, b.reasons]).toEqual([[], []]);
+});
+
+test('sınır yokken 60 MB belge istemciler ve sunucular arasında geçer, yeniden açılır', { timeout: 90_000 }, async () => {
+  const text = 'Uzun bir satır.\n'.repeat((60 << 20) / 16);
+  const first = await start({ documentBytes: Infinity, compactBytes: 1 << 30, tidyMs: 60_000 });
+  const second = await start({ documentBytes: Infinity, compactBytes: 1 << 30, tidyMs: 60_000 });
+  const a = new Client(first.port);
+  const b = new Client(second.port);
+  await until(() => expect([a.link.saved, b.link.saved]).toEqual([true, true]));
+  a.doc.insert(0, text);
+  await until(() => expect(b.doc.length).toBe(text.length), 60_000);
+  b.doc.insert(0, 'son ');
+  await until(() => expect(a.doc.length).toBe(text.length + 4), 60_000);
+  expect([a.reasons, b.reasons]).toEqual([[], []]);
+  for (const client of [a, b]) client.stop();
+  await first.close();
+  await second.close();
+  const store = new Store(folder);
+  const { rows, largest } = store.db.sql.prepare('SELECT count(*) AS rows, max(length(data)) AS largest FROM updates').get()!;
+  await store.close();
+  expect(rows).toBeGreaterThan(60);
+  expect(largest).toBeLessThanOrEqual(1 << 20);
+  const c = new Client((await start({ documentBytes: Infinity })).port);
+  await until(() => expect(c.doc.length).toBe(text.length + 4), 60_000);
+  expect(c.doc.toString() === 'son ' + text).toBe(true);
+  expect(c.reasons).toEqual([]);
+});
+
+test('yarıda kopan parçalı gönderim yeniden bağlanınca tamamlanır', async () => {
+  const { port } = await start({ documentBytes: Infinity });
+  const a = new Client(port);
+  await until(() => expect(a.link.saved).toBe(true));
+  a.cut = 2;
+  a.doc.insert(0, 'z'.repeat(5 << 20));
+  await until(() => expect(a.cut).toBeLessThan(0));
+  await until(() => expect(a.link.saved).toBe(true), 20_000);
+  const b = new Client(port);
+  await until(() => expect(b.doc.length).toBe(5 << 20), 20_000);
+});
+
+test('sınır verilince parçalı gönderim de sınırda reddedilir', async () => {
+  const { port } = await start({ documentBytes: 2 << 20 });
+  const a = new Client(port);
+  await until(() => expect(a.link.saved).toBe(true));
+  a.doc.insert(0, 'x'.repeat(5 << 20));
+  await until(() => expect(a.reasons).toContain('belge boyut sınırını aştı'), 10_000);
+});
+
+test('2.0 veritabanı açılır', async () => {
+  const old = new DatabaseSync(join(folder, 'beraber.db'));
+  old.exec('CREATE TABLE updates(seq INTEGER PRIMARY KEY AUTOINCREMENT, room TEXT NOT NULL, server TEXT NOT NULL, at INTEGER NOT NULL, data BLOB NOT NULL) STRICT');
+  const doc = new Doc();
+  doc.insert(0, 'eski kayıt');
+  old.prepare("INSERT INTO updates(room, server, at, data) VALUES (?, 'x', 0, ?)").run(ROOM, doc.encode()!);
+  old.close();
+  expect((await onDisk()).toString()).toBe('eski kayıt');
 });
 
 test('sayfalar dışındaki dosyalar okunamaz', async () => {

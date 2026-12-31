@@ -1,6 +1,6 @@
 import type { Doc } from '../crdt/doc.ts';
 import { covers, type Vector } from '../crdt/update.ts';
-import { decodeMessage, encodeMessage } from './protocol.ts';
+import { decodeMessage, encodeMessage, Parts } from './protocol.ts';
 
 export interface LinkEvents {
   /** `saved` değişmiş olabilir. */
@@ -27,6 +27,7 @@ export class Link {
   readonly #received: Vector = new Map();
   #presence = '';
   #writable = true;
+  readonly #parts = new Parts();
 
   constructor(doc: Doc, send: (bytes: Uint8Array<ArrayBuffer>) => void, events: LinkEvents = {}) {
     this.#doc = doc;
@@ -44,6 +45,7 @@ export class Link {
 
   open(): void {
     this.#open = true;
+    this.#parts.clear();
     this.#greet();
     if (this.#presence) this.#sendPresence();
   }
@@ -56,6 +58,7 @@ export class Link {
 
   close(): void {
     this.#open = false;
+    this.#parts.clear();
   }
 
   dispose(): void {
@@ -118,6 +121,11 @@ export class Link {
         // İzin geri geldiyse arada yazılanlar gönderilir.
         if (message.write) this.#greet();
         this.#events.access?.(message.write);
+        break;
+      case 'part': {
+        const whole = this.#parts.add(message);
+        if (whole) this.receive(whole);
+      }
     }
   }
 
