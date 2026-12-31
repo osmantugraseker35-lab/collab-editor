@@ -1,12 +1,12 @@
 # beraber
 
-[![Test ve yayın](https://github.com/osmantugraseker35-lab/beraber/actions/workflows/ci.yml/badge.svg)](https://github.com/osmantugraseker35-lab/beraber/actions/workflows/ci.yml)
+[![Test ve yayın](https://github.com/osmantugraseker35-lab/collab-editor/actions/workflows/ci.yml/badge.svg)](https://github.com/osmantugraseker35-lab/collab-editor/actions/workflows/ci.yml)
 
 Birkaç kişinin aynı metni aynı anda yazabildiği düzenleyici. Bağlantı kopunca yazmaya devam edilir; geri gelince herkesin yazdığı birleşir ve bütün kopyalar aynı metne varır.
 
 Birleştirmeyi yapan CRDT hazır kütüphane değil, bu depoda sıfırdan yazıldı.
 
-**[Tarayıcıda dene](https://osmantugraseker35-lab.github.io/beraber/)**. Üç kişilik deneyde bağlantıları tek tek kesip sonucu izleyebilirsin.
+**[Tarayıcıda dene](https://osmantugraseker35-lab.github.io/collab-editor/)**. Üç kişilik deneyde bağlantıları tek tek kesip sonucu izleyebilirsin.
 
 ![Üç kopyalı ağ deneyi](docs/deney.jpg)
 
@@ -14,9 +14,9 @@ Birleştirmeyi yapan CRDT hazır kütüphane değil, bu depoda sıfırdan yazıl
 
 ## İndir (Windows)
 
-**[beraber.exe](https://github.com/osmantugraseker35-lab/beraber/releases/latest/download/beraber.exe)**: indirip çift tıkla. Kurulum, hesap ve sunucu ayarı yok, internetsiz çalışır. Belgeler `%LOCALAPPDATA%\osmantugraseker35-lab\beraber` altında, Windows kullanıcına bağlı şifreyle (DPAPI) durur.
+**[collab-editor.exe](https://github.com/osmantugraseker35-lab/collab-editor/releases/latest/download/collab-editor.exe)**: indirip çift tıkla. Kurulum, hesap ve sunucu ayarı yok, internetsiz çalışır. Belgeler `%LOCALAPPDATA%\osmantugraseker35-lab\beraber` altında, Windows kullanıcına bağlı şifreyle (DPAPI) durur.
 
-Birlikte yazmak için belgede "Paylaş"a bas, katılanın yazacağını ya da yalnız okuyacağını seç ve çıkan kodu karşı tarafa ver. O da kendi beraber.exe'sinde "Katıl"a yapıştırır.
+Birlikte yazmak için belgede "Paylaş"a bas, katılanın yazacağını ya da yalnız okuyacağını seç ve çıkan kodu karşı tarafa ver. O da kendi collab-editor.exe'sinde "Katıl"a yapıştırır.
 
 - Yalnızca aynı ağdaki (aynı modem ya da Wi-Fi) bilgisayarlar katılabilir. İnternet üzerinden çalışmaz.
 - "Paylaş" denene kadar ağda port açılmaz. Açılınca Windows güvenlik duvarı sorabilir, bağlı olduğun ağ için izin vermek gerekir.
@@ -137,9 +137,9 @@ Düzenlemeler gerçek bir yazım kaydı değil, ona benzetilerek üretildi. Yjs 
 
 ## English
 
-A collaborative plain-text editor that keeps working offline, built on a text CRDT written from scratch in TypeScript (YATA ordering equivalent to FugueMax, run-length spans in a counted B-tree, version-vector sync, per-user undo). It ships with a small WebSocket server with accounts and per-document permissions, SQLite storage that acknowledges edits only after `fsync`, multiple processes sharing one folder (`--surec N`), and purging of deleted text within a minute. There is also a [live demo](https://osmantugraseker35-lab.github.io/beraber/) where you can cut each replica's connection and watch them converge.
+A collaborative plain-text editor that keeps working offline, built on a text CRDT written from scratch in TypeScript (YATA ordering equivalent to FugueMax, run-length spans in a counted B-tree, version-vector sync, per-user undo). It ships with a small WebSocket server with accounts and per-document permissions, SQLite storage that acknowledges edits only after `fsync`, multiple processes sharing one folder (`--surec N`), and purging of deleted text within a minute. There is also a [live demo](https://osmantugraseker35-lab.github.io/collab-editor/) where you can cut each replica's connection and watch them converge.
 
-**Windows app:** [beraber.exe](https://github.com/osmantugraseker35-lab/beraber/releases/latest/download/beraber.exe) works offline and keeps documents encrypted with DPAPI. "Paylaş" (share) gives a read-only or read-write invitation code that another beraber.exe on the same local network can join over TLS with a pinned certificate; it does not work over the internet. Stopping the share disconnects everyone and invalidates the code. The exe is unsigned. The server encrypts text, titles and names at rest with AES-256-GCM.
+**Windows app:** [collab-editor.exe](https://github.com/osmantugraseker35-lab/collab-editor/releases/latest/download/collab-editor.exe) works offline and keeps documents encrypted with DPAPI. "Paylaş" (share) gives a read-only or read-write invitation code that another collab-editor.exe on the same local network can join over TLS with a pinned certificate; it does not work over the internet. Stopping the share disconnects everyone and invalidates the code. The exe is unsigned. The server encrypts text, titles and names at rest with AES-256-GCM.
 
 Convergence is fuzz-tested against a naive character-by-character reference with reordered, duplicated and lost updates. A separate test kills the server, with one and three processes, mid-write and checks that every acknowledged edit is on disk.
 
