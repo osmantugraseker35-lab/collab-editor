@@ -74,8 +74,15 @@ output { display: inline-block; min-width: 68px; margin-left: 8px; font-variant-
 .inside { max-width: 90ch; margin: 14px 0 32px; font: 18px/2 Georgia, 'Times New Roman', serif; white-space: pre-wrap; overflow-wrap: anywhere; }
 .inside > * { color: var(--ink); border-bottom: 2px solid var(--ink); margin-right: 2px; }
 .inside del { opacity: .65; border-bottom-style: dotted; }
-.documents { margin: 8px 0; padding: 0; list-style: none; }
-.documents a { display: block; padding: 8px 0; overflow-wrap: anywhere; }
+.documents { max-height: 40dvh; overflow-y: auto; margin: 8px 0; padding: 0; list-style: none; }
+section:has(> .documents) { margin-top: 20px; }
+.documents li { display: flex; align-items: center; justify-content: space-between; gap: 16px; max-width: 66ch; border-bottom: 1px solid var(--line); }
+.documents a { flex: 1; padding: 12px 0; overflow-wrap: anywhere; }
+
+.versions { width: min(640px, calc(100vw - 32px)); padding: 20px; color: var(--text); background: var(--paper); border: 1px solid var(--quiet); border-radius: 3px; }
+.versions select { width: 100%; }
+.versions pre { height: 34dvh; margin: 12px 0; padding: 12px; overflow: auto; border: 1px solid var(--line); font: 16px/1.6 Georgia, 'Times New Roman', serif; white-space: pre-wrap; overflow-wrap: anywhere; }
+.versions .actions { margin: 0; }
 
 .cm-editor { font: 18px/1.65 Georgia, 'Times New Roman', serif; }
 .cm-editor.cm-focused { outline: 2px solid var(--text); outline-offset: -2px; }
@@ -111,11 +118,11 @@ output { display: inline-block; min-width: 68px; margin-left: 8px; font-variant-
 .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin-bottom: 12px; }
 .bar input { width: 150px; }
 .bar p { margin: 0; }
-.bar .status { font-weight: 400; color: var(--quiet); }
+.bar .status, .words { font-weight: 400; color: var(--quiet); }
 .others { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .others:empty { display: none; }
 .person { color: var(--ink); font-weight: 600; }
-.actions { display: flex; gap: 8px; margin-left: auto; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 
 @media (max-width: 860px) {
   .desks { grid-template-columns: 1fr; gap: 12px; }

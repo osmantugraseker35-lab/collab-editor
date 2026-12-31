@@ -22,7 +22,7 @@ npm run build
 npm start
 ```
 
-`http://127.0.0.1:8080` açılır. `--port`, `--host` ve `--veri` (belgelerin klasörü) seçenekleri var. "Yeni belge" rastgele bir adres üretir, o adresi bilen herkes belgeye yazabilir.
+`http://127.0.0.1:8080` açılır. `--port`, `--host` ve `--veri` (belgelerin klasörü) seçenekleri var. "Yeni belge" rastgele bir adres üretir, o adresi bilen herkes belgeye yazabilir. "Geçmiş" belgenin o tarayıcıda biriken eski hâllerini gösterir, eskisine dönmek de geri alınabilen bir düzenlemedir.
 
 Yukarıdaki canlı sayfada sunucu yok: üç kişilik deney sayfanın içinde çalışır, belgeler de yalnızca aynı tarayıcının sekmeleri arasında eşitlenir.
 

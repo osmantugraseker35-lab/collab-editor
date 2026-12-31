@@ -1,5 +1,6 @@
 import { Doc } from '../crdt/doc.ts';
 import type { Vector } from '../crdt/update.ts';
+import { dropVersions } from './versions.ts';
 
 const COMPACT_AFTER = 50;
 const LIST = 'belgeler';
@@ -32,6 +33,22 @@ export function remember(room: string, text: string): void {
   }
 }
 
+/** Belgeyi bu tarayıcıdan siler. Sunucudaki ve başkalarındaki kopyalar kalır. */
+export async function forget(room: string): Promise<void> {
+  localStorage.setItem(LIST, JSON.stringify(documents().filter((item) => item.room !== room)));
+  dropVersions(room);
+  const database = await openDatabase();
+  const store = database.transaction('updates', 'readwrite').objectStore('updates');
+  for (const key of await done(store.index('room').getAllKeys(room))) store.delete(key);
+  database.close();
+}
+
+function openDatabase(): Promise<IDBDatabase> {
+  const request = indexedDB.open('beraber', 1);
+  request.onupgradeneeded = () => request.result.createObjectStore('updates', { autoIncrement: true }).createIndex('room', 'room');
+  return done(request);
+}
+
 function done<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
@@ -54,9 +71,7 @@ export class LocalCopy {
   }
 
   static async open(room: string, doc: Doc): Promise<LocalCopy> {
-    const request = indexedDB.open('beraber', 1);
-    request.onupgradeneeded = () => request.result.createObjectStore('updates', { autoIncrement: true }).createIndex('room', 'room');
-    const copy = new LocalCopy(await done(request), room, doc);
+    const copy = new LocalCopy(await openDatabase(), room, doc);
     await copy.#load();
     doc.subscribe(() => {
       copy.#timer ??= setTimeout(() => copy.save(), 300);

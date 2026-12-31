@@ -1,8 +1,9 @@
 import { Doc, type Anchor } from '../crdt/doc.ts';
 import { Link } from '../sync/link.ts';
 import { h, ink } from './dom.ts';
-import { openEditor, type Person } from './editor.ts';
+import { difference, openEditor, type Person } from './editor.ts';
 import { LocalCopy, remember, titleOf } from './storage.ts';
+import { countWords, openVersions, Versions } from './versions.ts';
 
 const NAME = 'ad';
 const RETRY_MS = 500;
@@ -19,7 +20,7 @@ function parsePerson(text: string): Person | null {
 }
 
 /** Adresi bilen herkesin yazabildiği belge. */
-export async function openPage(main: HTMLElement, room: string): Promise<() => void> {
+export async function openPage(main: HTMLElement, room: string, start = ''): Promise<() => void> {
   const doc = new Doc();
   let copy: LocalCopy | null = null;
   try {
@@ -28,13 +29,16 @@ export async function openPage(main: HTMLElement, room: string): Promise<() => v
     // Gizli pencerede depolama kapalı olabilir, belge yine de sunucuyla çalışır.
     console.warn('yerel kopya açılamadı', error);
   }
+  if (start && doc.length === 0) doc.insert(0, start);
   remember(room, doc.toString());
+  const versions = new Versions(room, doc);
 
   const people = new Map<number, Person>();
   let marks: { anchor: Anchor; head: Anchor } = { anchor: null, head: null };
   let trouble = '';
   const status = h('p', { class: 'status', role: 'status' });
   const others = h('p', { class: 'others' });
+  const words = h('p', { class: 'words' });
   const name = h('input', { value: localStorage.getItem(NAME) ?? '', maxlength: 40, autocomplete: 'nickname', placeholder: 'Misafir', oninput: () => {
     localStorage.setItem(NAME, name.value);
     announce();
@@ -58,7 +62,10 @@ export async function openPage(main: HTMLElement, room: string): Promise<() => v
       h('label', {}, 'Adın ', name),
       others,
       status,
+      words,
       h('div', { class: 'actions' },
+        h('button', { type: 'button', title: 'Ctrl+S', onclick: keep }, 'Sürüm kaydet'),
+        h('button', { type: 'button', onclick: () => openVersions(versions, restore) }, 'Geçmiş'),
         h('button', { type: 'button', onclick: (event) => void share(event.currentTarget as HTMLButtonElement) }, 'Bağlantıyı kopyala'),
         h('button', { type: 'button', onclick: download }, 'İndir'),
       ),
@@ -72,6 +79,7 @@ export async function openPage(main: HTMLElement, room: string): Promise<() => v
   };
   addEventListener('pagehide', hide);
   addEventListener('pageshow', wire.enter);
+  addEventListener('keydown', shortcut);
   announce();
   wire.enter();
   show();
@@ -103,8 +111,29 @@ export async function openPage(main: HTMLElement, room: string): Promise<() => v
   function show(): void {
     const text = wire.describe(trouble, copy !== null);
     if (status.textContent !== text) status.textContent = text;
+    words.textContent = `${countWords(doc.toString())} sözcük`;
     document.title = titleOf(doc.toString()) || 'Boş belge';
     others.replaceChildren(...[...people].map(([agent, person]) => h('span', { class: `person ${ink(agent)}` }, person.name)));
+  }
+
+  function keep(): void {
+    copy?.save();
+    const button = main.querySelector<HTMLButtonElement>('.actions button')!;
+    button.textContent = versions.keep(true) ? 'Kaydedildi' : 'Kaydedilemedi';
+    setTimeout(() => (button.textContent = 'Sürüm kaydet'), 1500);
+  }
+
+  function shortcut(event: KeyboardEvent): void {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 's') return;
+    event.preventDefault();
+    keep();
+  }
+
+  /** Eski hâle dönmek de bir düzenlemedir, geri alınır ve herkese gider. */
+  function restore(text: string): void {
+    const now = doc.toString();
+    if (now !== text) editor.view.dispatch({ changes: difference(now, text) });
+    editor.view.focus();
   }
 
   async function share(button: HTMLButtonElement): Promise<void> {
@@ -119,13 +148,15 @@ export async function openPage(main: HTMLElement, room: string): Promise<() => v
 
   function download(): void {
     const url = URL.createObjectURL(new Blob([doc.toString()], { type: 'text/plain' }));
-    h('a', { href: url, download: 'belge.txt' }).click();
+    h('a', { href: url, download: `${(titleOf(doc.toString()) || 'belge').replaceAll(/[\\/:*?"<>|]/g, '').slice(0, 60).trim() || 'belge'}.txt` }).click();
     setTimeout(() => URL.revokeObjectURL(url));
   }
 
   return () => {
     removeEventListener('pagehide', hide);
     removeEventListener('pageshow', wire.enter);
+    removeEventListener('keydown', shortcut);
+    versions.close();
     hide();
     unsubscribe();
     wire.link.dispose();

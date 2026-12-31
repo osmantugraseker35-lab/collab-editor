@@ -3,7 +3,7 @@ import { Room } from '../sync/room.ts';
 import { h, ink } from './dom.ts';
 import { openEditor, type Person } from './editor.ts';
 import { FakeNetwork, type FakeCable } from './network.ts';
-import { documents } from './storage.ts';
+import { documents, forget } from './storage.ts';
 
 const PEOPLE = ['Ayşe', 'Berk', 'Ceren'];
 const START = 'Toplantı notu: salonda buluşuyoruz.';
@@ -53,6 +53,10 @@ export function openLab(main: HTMLElement): () => void {
   const recent = documents();
 
   main.replaceChildren(
+    recent.length > 0 && h('section', {},
+      h('h2', {}, 'Bu tarayıcıdaki belgeler'),
+      h('ul', { class: 'documents' }, ...recent.map(({ room, title }) => entry(room, title || 'Boş belge'))),
+    ) || '',
     h('section', { class: 'intro' },
       h('h1', {}, 'Üç kişi, tek metin, kopuk bağlantı'),
       h('p', {}, 'Üç kutuya da yaz. Birinin bağlantısını kes, yazmaya devam et, sonra geri bağla: kimsenin yazdığı kaybolmaz ve üç metin yine aynı olur.'),
@@ -66,13 +70,22 @@ export function openLab(main: HTMLElement): () => void {
       h('label', {}, 'Kimin kopyası ', owner),
       inside,
     ),
-    recent.length > 0 && h('section', {},
-      h('h2', {}, 'Bu tarayıcıdaki belgeler'),
-      h('ul', { class: 'documents' }, ...recent.map(({ room, title }) => h('li', {}, h('a', { href: `#/${room}` }, title || 'Boş belge')))),
-    ) || '',
   );
   for (const desk of desks) desk.cable.connect();
   show();
+
+  function entry(room: string, title: string): HTMLElement {
+    const remove = h('button', { type: 'button', 'aria-label': `${title}: sil`, onclick: () => {
+      if (remove.textContent === 'Sil') {
+        remove.textContent = 'Silinsin mi?';
+        return;
+      }
+      void forget(room);
+      item.remove();
+    } }, 'Sil');
+    const item = h('li', {}, h('a', { href: `#/${room}` }, title), remove);
+    return item;
+  }
 
   function openDesk(name: string, i: number): Desk {
     const doc = new Doc(i);

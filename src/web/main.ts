@@ -3,6 +3,8 @@ import { openLab } from './lab.ts';
 const main = document.getElementById('main')!;
 let close = () => {};
 let turn = 0;
+/** Dosyadan açılan metin, yeni belge açılınca içine yazılır. */
+let incoming = '';
 
 function randomRoom(): string {
   const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -23,14 +25,35 @@ async function route(): Promise<void> {
   }
   main.replaceChildren();
   const { openPage } = await import('./page.ts');
-  const opened = await openPage(main, room);
+  const text = incoming;
+  incoming = '';
+  const opened = await openPage(main, room, text);
   // Açılırken başka sayfaya geçilmiş olabilir.
   if (mine === turn) close = opened;
   else opened();
 }
 
-document.getElementById('new')!.addEventListener('click', () => {
+function create(text = ''): void {
+  incoming = text;
   location.hash = `#/${randomRoom()}`;
+}
+
+const file = document.getElementById('file') as HTMLInputElement;
+document.getElementById('new')!.addEventListener('click', () => create());
+document.getElementById('open')!.addEventListener('click', () => file.click());
+file.addEventListener('change', async () => {
+  const text = await file.files?.[0]?.text();
+  file.value = '';
+  if (text !== undefined) create(text.replace(/\r\n?/g, '\n'));
+});
+document.addEventListener('dragover', (event) => {
+  if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
+});
+document.addEventListener('drop', async (event) => {
+  const dropped = event.dataTransfer?.files[0];
+  if (!dropped || event.defaultPrevented) return;
+  event.preventDefault();
+  create((await dropped.text()).replace(/\r\n?/g, '\n'));
 });
 addEventListener('hashchange', () => {
   scrollTo(0, 0);

@@ -13,7 +13,11 @@
 <body>
 <header>
   <a class="name" href="#/">beraber</a>
-  <button id="new" type="button">Yeni belge</button>
+  <div class="actions">
+    <button id="open" type="button">Dosyadan aç</button>
+    <button id="new" type="button">Yeni belge</button>
+  </div>
+  <input id="file" type="file" accept=".txt,.md,text/*" hidden>
 </header>
 <main id="main" tabindex="-1"></main>
 </body>

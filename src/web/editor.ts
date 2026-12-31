@@ -134,7 +134,7 @@ export function openEditor(options: EditorOptions): Editor {
 }
 
 /** Baştan ve sondan ortak kısmı atıp aradakini değiştirir. */
-function difference(before: string, after: string): { from: number; to: number; insert: string } {
+export function difference(before: string, after: string): { from: number; to: number; insert: string } {
   const limit = Math.min(before.length, after.length);
   let from = 0;
   while (from < limit && before[from] === after[from]) from++;
