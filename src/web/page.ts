@@ -1,3 +1,4 @@
+const uiEnglish = typeof document !== 'undefined' && document.documentElement.lang === 'en';
 import { Doc, type Anchor } from '../crdt/doc.ts';
 import { split } from '../sync/protocol.ts';
 import { Link } from '../sync/link.ts';
@@ -43,7 +44,7 @@ export async function openPage(main: HTMLElement, room: string, actions: PageAct
     else copy = await LocalCopy.open(room, doc);
   } catch (error) {
     // Gizli pencerede depolama kapalı olabilir, belge yine de sunucuyla çalışır.
-    console.warn('yerel kopya açılamadı', error);
+    console.warn((uiEnglish ? "could not open the local copy" : 'yerel kopya açılamadı'), error);
   }
   if (start && doc.length === 0) doc.insert(0, start);
   remember(room, titleFrom(doc.pieces()));
@@ -57,7 +58,7 @@ export async function openPage(main: HTMLElement, room: string, actions: PageAct
   const status = h('p', { class: 'status', role: 'status' });
   const others = h('p', { class: 'others' });
   const words = h('p', { class: 'words' });
-  const name = h('input', { value: localStorage.getItem(NAME) ?? '', maxlength: 40, autocomplete: 'nickname', placeholder: 'Misafir', oninput: () => {
+  const name = h('input', { value: localStorage.getItem(NAME) ?? '', maxlength: 40, autocomplete: 'nickname', placeholder: (uiEnglish ? "Guest" : 'Misafir'), oninput: () => {
     localStorage.setItem(NAME, name.value);
     announce();
   } });
@@ -70,7 +71,7 @@ export async function openPage(main: HTMLElement, room: string, actions: PageAct
   const editor = openEditor({
     parent: paper,
     doc,
-    label: 'Belge',
+    label: (uiEnglish ? "Document" : 'Belge'),
     people,
     moved: (anchor, head) => {
       marks = { anchor, head };
@@ -78,21 +79,21 @@ export async function openPage(main: HTMLElement, room: string, actions: PageAct
     },
   });
   main.replaceChildren(
-    h('h1', { class: 'hidden' }, 'Belge'),
+    h('h1', { class: 'hidden' }, (uiEnglish ? "Document" : 'Belge')),
     h('div', { class: 'bar' },
-      !account && h('label', {}, 'Adın ', name),
+      !account && h('label', {}, (uiEnglish ? "Your name " : 'Adın '), name),
       others,
       status,
       words,
       h('div', { class: 'actions' },
-        h('button', { type: 'button', title: 'Ctrl+S', onclick: keep }, 'Sürüm kaydet'),
-        h('button', { type: 'button', onclick: () => openVersions(versions, editor.view.state.readOnly ? null : restore) }, 'Geçmiş'),
+        h('button', { type: 'button', title: 'Ctrl+S', onclick: keep }, (uiEnglish ? "Save version" : 'Sürüm kaydet')),
+        h('button', { type: 'button', onclick: () => openVersions(versions, editor.view.state.readOnly ? null : restore) }, (uiEnglish ? "History" : 'Geçmiş')),
         EXE
-          ? h('button', { type: 'button', onclick: () => openShare(room, () => dispatchEvent(new Event('hashchange'))) }, 'Paylaş')
+          ? h('button', { type: 'button', onclick: () => openShare(room, () => dispatchEvent(new Event('hashchange'))) }, (uiEnglish ? "Share" : 'Paylaş'))
           : SERVERLESS
-          ? h('button', { type: 'button', onclick: (event) => void share(event.currentTarget as HTMLButtonElement) }, 'Bağlantıyı kopyala')
-          : h('button', { type: 'button', onclick: () => void openSharing(room, () => actions.copy(doc.toString())) }, 'Paylaş'),
-        h('button', { type: 'button', onclick: download }, 'İndir'),
+          ? h('button', { type: 'button', onclick: (event) => void share(event.currentTarget as HTMLButtonElement) }, (uiEnglish ? "Copy link" : 'Bağlantıyı kopyala'))
+          : h('button', { type: 'button', onclick: () => void openSharing(room, () => actions.copy(doc.toString())) }, (uiEnglish ? "Share" : 'Paylaş')),
+        h('button', { type: 'button', onclick: download }, (uiEnglish ? "Download" : 'İndir')),
       ),
     ),
     paper,
@@ -118,7 +119,7 @@ export async function openPage(main: HTMLElement, room: string, actions: PageAct
       presence(agent: number, text: string, user: string) {
         const person = text ? parsePerson(text) : null;
         // Hesap adını sunucu doğrular, elle yazılan ad hesapla karışmasın.
-        if (person) people.set(agent, { ...person, name: user || (SERVERLESS ? person.name : `${person.name} (misafir)`) });
+        if (person) people.set(agent, { ...person, name: user || (SERVERLESS ? person.name : (uiEnglish ? `${person.name} (guest)` : `${person.name} (misafir)`)) });
         else people.delete(agent);
         editor.refreshPeople();
         show();
@@ -134,13 +135,13 @@ export async function openPage(main: HTMLElement, room: string, actions: PageAct
   }
 
   function announce(): void {
-    wire.link.presence = JSON.stringify({ name: account ?? (name.value.trim() || 'Misafir'), ...marks } satisfies Person);
+    wire.link.presence = JSON.stringify({ name: account ?? (name.value.trim() || (uiEnglish ? "Guest" : 'Misafir')), ...marks } satisfies Person);
   }
 
   function show(): void {
     const shut = closedWith === FORBIDDEN || closedWith === DELETED;
-    const text = closedWith === DELETED ? 'Belge silindi, burada gördüğün bu tarayıcıdaki kopyası'
-      : closedWith === FORBIDDEN ? 'Bu belgeye girme iznin yok, burada gördüğün bu tarayıcıdaki kopyası'
+    const text = closedWith === DELETED ? (uiEnglish ? "This document was deleted. You are viewing the local copy in this browser." : 'Belge silindi, burada gördüğün bu tarayıcıdaki kopyası')
+      : closedWith === FORBIDDEN ? (uiEnglish ? "You no longer have access. You are viewing the local copy in this browser." : 'Bu belgeye girme iznin yok, burada gördüğün bu tarayıcıdaki kopyası')
         : wire.describe(trouble, copy !== null);
     editor.readOnly = shut || !wire.link.writable;
     const empty = shut && doc.length === 0;
@@ -149,29 +150,29 @@ export async function openPage(main: HTMLElement, room: string, actions: PageAct
     paper.hidden = empty;
     status.hidden = empty;
     if (status.textContent !== text) status.textContent = text;
-    words.textContent = `${editor.words} sözcük`;
+    words.textContent = (uiEnglish ? `${editor.words} ${editor.words === 1 ? "word" : "words"}` : `${editor.words} sözcük`);
     document.title = titleFrom(doc.pieces()) || 'Boş belge';
     others.replaceChildren(...[...people].map(([agent, person]) => h('span', { class: `person ${ink(agent)}` }, person.name)));
   }
 
   /** Girilemeyen belgenin yerinde duran açıklama. */
   function explain(): HTMLElement[] {
-    if (closedWith === DELETED) return [h('h2', {}, 'Bu belge silinmiş'), h('p', {}, h('a', { href: '#/' }, 'Ana sayfaya dön'))];
+    if (closedWith === DELETED) return [h('h2', {}, (uiEnglish ? "This document was deleted" : 'Bu belge silinmiş')), h('p', {}, h('a', { href: '#/' }, (uiEnglish ? "Back to home" : 'Ana sayfaya dön')))];
     const advice = account
-      ? `${account} hesabıyla girdin. Sahibinden seni belgeye eklemesini iste, eklenince burada kendiliğinden açılır.`
-      : 'Belge herkese açık değil. Eklenen hesaplardan biri seninse giriş yap.';
+      ? (uiEnglish ? `Signed in as ${account}. Ask the owner to add you. The document will open automatically when you have access.` : `${account} hesabıyla girdin. Sahibinden seni belgeye eklemesini iste, eklenince burada kendiliğinden açılır.`)
+      : (uiEnglish ? "This document is private. Sign in with an account that has access." : 'Belge herkese açık değil. Eklenen hesaplardan biri seninse giriş yap.');
     return [
-      h('h2', {}, 'Bu belgeye girme iznin yok'),
+      h('h2', {}, (uiEnglish ? "You do not have access to this document" : 'Bu belgeye girme iznin yok')),
       h('p', {}, advice),
-      ...(account ? [] : [h('button', { type: 'button', class: 'primary', onclick: () => login(actions.entered) }, 'Giriş yap')]),
+      ...(account ? [] : [h('button', { type: 'button', class: 'primary', onclick: () => login(actions.entered) }, (uiEnglish ? "Sign in" : 'Giriş yap'))]),
     ];
   }
 
   function keep(): void {
     copy?.save();
     const button = main.querySelector<HTMLButtonElement>('.actions button')!;
-    button.textContent = versions.keep(true) ? 'Kaydedildi' : 'Kaydedilemedi';
-    setTimeout(() => (button.textContent = 'Sürüm kaydet'), 1500);
+    button.textContent = versions.keep(true) ? (uiEnglish ? "Saved" : 'Kaydedildi') : (uiEnglish ? "Could not save" : 'Kaydedilemedi');
+    setTimeout(() => (button.textContent = (uiEnglish ? "Save version" : 'Sürüm kaydet')), 1500);
   }
 
   function shortcut(event: KeyboardEvent): void {
@@ -190,11 +191,11 @@ export async function openPage(main: HTMLElement, room: string, actions: PageAct
   async function share(button: HTMLButtonElement): Promise<void> {
     try {
       await navigator.clipboard.writeText(location.href);
-      button.textContent = 'Kopyalandı';
+      button.textContent = (uiEnglish ? "Copied" : 'Kopyalandı');
     } catch {
-      button.textContent = 'Kopyalanamadı, adresi elle al';
+      button.textContent = (uiEnglish ? "Could not copy. Copy the address manually." : 'Kopyalanamadı, adresi elle al');
     }
-    setTimeout(() => (button.textContent = 'Bağlantıyı kopyala'), 2000);
+    setTimeout(() => (button.textContent = (uiEnglish ? "Copy link" : 'Bağlantıyı kopyala')), 2000);
   }
 
   function download(): void {
@@ -283,10 +284,10 @@ function openSocket(room: string, doc: Doc, events: Events): Wire {
       current?.close();
     },
     describe(trouble, local) {
-      if (socket?.readyState === WebSocket.OPEN && !link.writable) return 'Yalnızca okuyabilirsin';
-      if (socket?.readyState === WebSocket.OPEN) return link.saved ? 'Kaydedildi' : 'Kaydediliyor';
-      const kept = local ? 'yazdıkların bu tarayıcıda duruyor' : 'bu sayfayı kapatma';
-      return `Bağlantı yok${trouble && ` (${trouble})`}, ${kept}`;
+      if (socket?.readyState === WebSocket.OPEN && !link.writable) return (uiEnglish ? "View only" : 'Yalnızca okuyabilirsin');
+      if (socket?.readyState === WebSocket.OPEN) return link.saved ? (uiEnglish ? "Saved" : 'Kaydedildi') : (uiEnglish ? "Saving" : 'Kaydediliyor');
+      const kept = local ? (uiEnglish ? "your changes are saved in this browser" : 'yazdıkların bu tarayıcıda duruyor') : (uiEnglish ? "keep this page open" : 'bu sayfayı kapatma');
+      return (uiEnglish ? `Offline${trouble && ` (${trouble})`}, ${kept}` : `Bağlantı yok${trouble && ` (${trouble})`}, ${kept}`);
     },
   };
 }
@@ -309,6 +310,6 @@ function openTabs(room: string, doc: Doc, events: Events): Wire {
       channel?.close();
       channel = null;
     },
-    describe: (_, local) => (local ? 'Bu tarayıcıda duruyor' : 'Tarayıcı saklamaya izin vermiyor, sayfayı kapatma'),
+    describe: (_, local) => (local ? (uiEnglish ? "Saved in this browser" : 'Bu tarayıcıda duruyor') : (uiEnglish ? "Storage is blocked. Keep this page open." : 'Tarayıcı saklamaya izin vermiyor, sayfayı kapatma')),
   };
 }

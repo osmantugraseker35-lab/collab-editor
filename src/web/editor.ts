@@ -1,3 +1,4 @@
+const uiEnglish = typeof document !== 'undefined' && document.documentElement.lang === 'en';
 import { defaultKeymap } from '@codemirror/commands';
 import { Annotation, Compartment, EditorState, StateEffect, type Extension, type Range } from '@codemirror/state';
 import {
@@ -64,7 +65,7 @@ class Editor {
       EditorView.lineWrapping,
       EditorView.contentAttributes.of({ 'aria-label': options.label, spellcheck: 'false' }),
       drawSelection(),
-      placeholder('Yazmaya başla'),
+      placeholder((uiEnglish ? "Start writing" : 'Yazmaya başla')),
       keymap.of([
         { key: 'Mod-z', run: undo, preventDefault: true },
         { key: 'Mod-y', run: redo, preventDefault: true },

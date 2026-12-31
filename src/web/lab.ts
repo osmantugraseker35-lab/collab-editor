@@ -1,3 +1,4 @@
+const uiEnglish = typeof document !== 'undefined' && document.documentElement.lang === 'en';
 import { Doc, type Anchor } from '../crdt/doc.ts';
 import { Room } from '../sync/room.ts';
 import { h, ink } from './dom.ts';
@@ -8,7 +9,7 @@ import { documents, forget } from './storage.ts';
 import { EXE } from './exe.ts';
 
 const PEOPLE = ['Ayşe', 'Berk', 'Ceren'];
-const START = 'Toplantı notu: salonda buluşuyoruz.';
+const START = (uiEnglish ? "Meeting notes: meet in the hall." : 'Toplantı notu: salonda buluşuyoruz.');
 /** İç yapı listesinde en çok bu kadar parça gösterilir. */
 const SPAN_LIMIT = 300;
 
@@ -67,7 +68,7 @@ export function openLab(main: HTMLElement): () => void {
   void accountDocuments().then((list) => {
     if (list.length === 0) return;
     mine.append(h('h2', {}, (document.documentElement.lang === "en" ? "Your account documents" : 'Hesabındaki belgeler')), h('ul', { class: 'documents' }, ...list.map(({ room, title, owner, access }) =>
-      h('li', {}, h('a', { href: `#/${room}` }, title || (document.documentElement.lang === "en" ? "Untitled document" : 'Boş belge')), h('span', {}, owner === accountName() ? '' : `${owner}, ${access === 'write' ? 'yazabilirsin' : 'okuyabilirsin'}`)))));
+      h('li', {}, h('a', { href: `#/${room}` }, title || (document.documentElement.lang === "en" ? "Untitled document" : 'Boş belge')), h('span', {}, owner === accountName() ? '' : `${owner}, ${access === 'write' ? (uiEnglish ? "can edit" : 'yazabilirsin') : (uiEnglish ? "can view" : 'okuyabilirsin')}`)))));
     mine.hidden = false;
   });
 
@@ -79,14 +80,14 @@ export function openLab(main: HTMLElement): () => void {
     ) || '',
     h('section', { class: 'intro' },
       h('h1', {}, (document.documentElement.lang === "en" ? "Three writers, one document, interrupted connections" : 'Üç kişi, tek metin, kopuk bağlantı')),
-      h('p', {}, 'Üç kutuya da yaz. Birinin bağlantısını kes, yazmaya devam et, sonra geri bağla: kimsenin yazdığı kaybolmaz ve üç metin yine aynı olur.'),
-      h('div', { class: 'controls' }, play, h('label', {}, 'Gecikme ', latency, delay)),
+      h('p', {}, (uiEnglish ? "Type in all three boxes. Disconnect one writer, keep typing, then reconnect. The three copies will match without losing any edits." : 'Üç kutuya da yaz. Birinin bağlantısını kes, yazmaya devam et, sonra geri bağla: kimsenin yazdığı kaybolmaz ve üç metin yine aynı olur.')),
+      h('div', { class: 'controls' }, play, h('label', {}, (uiEnglish ? "Latency " : 'Gecikme '), latency, delay)),
     ),
     h('div', { class: 'desks' }, ...desks.map((desk) => desk.element)),
     status,
     h('section', {},
       h('h2', {}, (document.documentElement.lang === "en" ? "Inside the document" : 'Belgenin içi')),
-      h('p', {}, 'Her harfin değişmeyen bir kimliği vardır, rengi yazarını gösterir. Silinen harf yerinde kalır; biri çevrimdışıyken onun yanına yazmış olabilir.'),
+      h('p', {}, (uiEnglish ? "Each character has a permanent ID. Its color identifies the writer. Deleted characters keep their position so edits made offline can still be placed correctly." : 'Her harfin değişmeyen bir kimliği vardır, rengi yazarını gösterir. Silinen harf yerinde kalır; biri çevrimdışıyken onun yanına yazmış olabilir.')),
       h('label', {}, (document.documentElement.lang === "en" ? "View copy by " : 'Kimin kopyası '), owner),
       inside,
     ),
@@ -95,14 +96,14 @@ export function openLab(main: HTMLElement): () => void {
   show();
 
   function entry(room: string, title: string): HTMLElement {
-    const remove = h('button', { type: 'button', 'aria-label': `${title}: sil`, onclick: () => {
-      if (remove.textContent === 'Sil') {
-        remove.textContent = 'Silinsin mi?';
+    const remove = h('button', { type: 'button', 'aria-label': (uiEnglish ? `Delete ${title}` : `${title}: sil`), onclick: () => {
+      if (remove.textContent === (uiEnglish ? "Delete" : 'Sil')) {
+        remove.textContent = (uiEnglish ? "Confirm deletion" : 'Silinsin mi?');
         return;
       }
       void forget(room);
       item.remove();
-    } }, 'Sil');
+    } }, (uiEnglish ? "Delete" : 'Sil'));
     const item = h('li', {}, h('a', { href: `#/${room}` }, title), remove);
     return item;
   }
@@ -122,7 +123,7 @@ export function openLab(main: HTMLElement): () => void {
     const editor = openEditor({
       parent: paper,
       doc,
-      label: `${name} yazıyor`,
+      label: (uiEnglish ? `${name} is typing` : `${name} yazıyor`),
       people,
       moved: (anchor: Anchor, head: Anchor) => {
         cable.link.presence = JSON.stringify({ name, anchor, head } satisfies Person);
@@ -156,7 +157,7 @@ export function openLab(main: HTMLElement): () => void {
     const text = same
       ? (document.documentElement.lang === "en" ? "All three copies match." : 'Üç metin aynı.')
       : offline.length > 0
-        ? `Metinler farklı, bağlantısı kopuk: ${offline.join(', ')}.`
+        ? (uiEnglish ? `Copies differ. Offline writers: ${offline.join(", ")}.` : `Metinler farklı, bağlantısı kopuk: ${offline.join(', ')}.`)
         : (document.documentElement.lang === "en" ? "Copies differ. Changes are in transit." : 'Metinler farklı, değişiklikler yolda.');
     if (status.textContent !== text) status.textContent = text;
     status.classList.toggle('same', same);
@@ -165,10 +166,10 @@ export function openLab(main: HTMLElement): () => void {
     inside.replaceChildren(
       ...spans.slice(0, SPAN_LIMIT).map(({ agent, seq, text, deleted }) => {
         const author = PEOPLE[agent] ?? (document.documentElement.lang === "en" ? "Initial text" : 'Başlangıç metni');
-        const title = `${author}, ${seq}–${seq + text.length - 1}${deleted ? ', silinmiş' : ''}`;
+        const title = (uiEnglish ? `${author}, ${seq}–${seq + text.length - 1}${deleted ? ", deleted" : ""}` : `${author}, ${seq}–${seq + text.length - 1}${deleted ? ', silinmiş' : ''}`);
         return h(deleted ? 'del' : 'span', { class: ink(agent), title }, text);
       }),
-      spans.length > SPAN_LIMIT ? ` … ve ${spans.length - SPAN_LIMIT} parça daha` : '',
+      spans.length > SPAN_LIMIT ? (uiEnglish ? ` … and ${spans.length - SPAN_LIMIT} more segments` : ` … ve ${spans.length - SPAN_LIMIT} parça daha`) : '',
     );
   }
 
@@ -179,7 +180,7 @@ export function openLab(main: HTMLElement): () => void {
     for (const desk of desks) cut(desk);
     refresh();
     await pause(500);
-    const lines = ['yarın saat 10’da ', 'yeni ofiste ', 'sunumla birlikte '];
+    const lines = [(uiEnglish ? "tomorrow at 10 " : 'yarın saat 10’da '), (uiEnglish ? "in the new office " : 'yeni ofiste '), (uiEnglish ? "with the presentation " : 'sunumla birlikte ')];
     // Yeri metnin içinden bulunur, kullanıcı arada yazmış olabilir.
     const starts = desks.map(({ doc }) => {
       const at = doc.toString().indexOf(': ');
