@@ -187,10 +187,10 @@ export class Store {
         if (more) continue;
         const from = first;
         first = null;
+        // Okuma hata verirse `#seen` ilerlemez, sonraki turda yeniden bakılır.
+        const rows = open(room) ? (this.#sql.data.all(from, seq) as unknown as Row[]) : [];
         this.#seen = seq;
-        if (!open(room)) continue;
         // Listeyi okuduktan sonra özetlenip silinmiş olabilir, özeti de listenin devamında gelir.
-        const rows = this.#sql.data.all(from, seq) as unknown as Row[];
         if (rows.length !== seq - from + 1) continue;
         try {
           updated({ seq, room, data: assemble(this.seal, room, rows)[0] });
@@ -200,8 +200,8 @@ export class Store {
       }
       const { permissions } = this.#sql.permissions.get()!;
       if (permissions === this.#permissions) return;
-      this.#permissions = permissions as number;
       permitted();
+      this.#permissions = permissions as number;
     });
   }
 
@@ -234,13 +234,13 @@ export class Store {
    * Belgenin bütün satırlarının yerine tek özet koyar. Başka süreçlerin yazıp buraya henüz gelmemiş
    * satırları önce `absorb` ile içeri alınır, yoksa silinirken kaybolurlardı.
    */
-  replace(room: string, absorb: (update: Uint8Array) => void, snapshot: () => { data: Uint8Array | null; title: string }): Promise<void> {
+  replace(room: string, absorb: (update: Uint8Array) => void, snapshot: () => { data: Uint8Array | null; waiting: Uint8Array[]; title: string }): Promise<void> {
     return this.db.write(() => {
       if (!this.#sql.exists.get(room)) return;
       for (const data of assemble(this.seal, room, this.#sql.missed.all(room, this.#seen, this.server) as unknown as Row[])) absorb(data);
-      const { data, title } = snapshot();
+      const { data, waiting, title } = snapshot();
       this.#sql.clear.run(room);
-      if (data) this.append(room, data);
+      for (const update of data ? [data, ...waiting] : waiting) this.append(room, update);
       this.#title(room, title);
     });
   }

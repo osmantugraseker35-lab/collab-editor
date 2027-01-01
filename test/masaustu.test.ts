@@ -94,3 +94,21 @@ test('eski konuk kopyası davete bağlı ada taşınır, eskisi silinmez', async
   expect(await exe.adopt(room)).toBe(room);
   expect(await exe.adopt('kendibelgem')).toBe('kendibelgem');
 });
+
+const invite = () => {
+  const bytes = Uint8Array.from([1, 192, 0, 2, 1, 0, 80, ...new Array(32).fill(0xab), ...new Array(16).fill(1)]);
+  return `beraber1:${exe.toBase64(bytes).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')}`;
+};
+
+test('eski konuk adresini açmak yeni davet kodunu ezmez, sürüm geçmişi de taşınır', async () => {
+  const local = await guestRoom('ab'.repeat(32), 'paylasilan1');
+  entries.set('beraber-davet:paylasilan1', invite());
+  entries.set('beraber-okur:paylasilan1', '1');
+  entries.set('beraber-surum:paylasilan1', '[{"time":1,"text":"eski","kept":true}]');
+  entries.set(`beraber-konuk:${local}`, '1');
+  entries.set(`beraber-davet:${local}`, 'yeni kod');
+  expect(await exe.adopt('paylasilan1')).toBe(local);
+  expect(entries.get(`beraber-davet:${local}`)).toBe('yeni kod');
+  expect(entries.has(`beraber-okur:${local}`)).toBe(false);
+  expect(entries.get(`beraber-surum:${local}`)).toContain('eski');
+});

@@ -145,6 +145,7 @@ test('ileti sınırından büyük belge birden çok iletiyle eşitlenir', async 
   link = new Link(a, (bytes) => {
     for (const part of split(bytes)) room.receive(connection, part);
   });
+  link.singleBytes = 1 << 20;
   room.join(connection);
   link.open();
   expect(rejected).toBe('');
@@ -198,4 +199,41 @@ test('sınırdaki belge, olmayan karakterler silinerek büyütülemez', () => {
   twice.send(encodeMessage({ kind: 'update', update: encodeOps([[orphan(5, 0, 'c'.repeat(80))], [{ ...removal, agent: 6, seq: 0 }], [{ ...removal, agent: 7, seq: 0 }]]) }));
   expect(twice.state.rejected).not.toBe('');
   expect(room.doc.length).toBe(100);
+});
+
+test('dolu belgeyi küçülten çevrimdışı değişiklik parça parça reddedilmez', () => {
+  const room = new Room();
+  const client = new Doc();
+  client.insert(0, 'a'.repeat(2_000_000));
+  room.doc.apply(client.encode()!);
+  room.limit = 1_000_000;
+  room.measure(2_000_000);
+  client.insert(0, 'b'.repeat(700_000));
+  client.delete(700_000, 1_900_000);
+  let rejected = '';
+  let link!: Link;
+  const connection: Connection = { write: true, user: '', send: (bytes) => link.receive(bytes), reject: (reason) => (rejected = reason) };
+  link = new Link(client, (bytes) => {
+    for (const part of split(bytes)) room.receive(connection, part);
+  });
+  room.join(connection);
+  link.open();
+  expect(rejected).toBe('');
+  expect(room.doc.length).toBe(800_000);
+});
+
+test('diskten bekleyen işlemle yüklenen belge onu ilk yazanın hesabına yazmaz', () => {
+  const room = new Room();
+  room.doc.apply(encodeOps([[orphan(9, 1, 'b')]]));
+  room.restore();
+  expect(room.doc.pending).toBe(0);
+  room.pendingLimit = 10;
+  const first = peer(room);
+  first.send(update(orphan(5, 0, 'x')));
+  expect(first.state.rejected).toBe('');
+  room.leave(first.connection);
+  expect(room.waiting).not.toBeNull();
+  peer(room).send(update(orphan(9, 0, 'a')));
+  expect(room.doc.toString()).toContain('ab');
+  expect(room.waiting).toBeNull();
 });

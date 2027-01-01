@@ -75,16 +75,18 @@ export class Database {
 
   /** Dosyayı başka bir süreç değiştirince `changed` çağrılır. */
   watch(changed: () => void): void {
+    let reported = 0;
     this.#poll = setInterval(() => {
+      let version = this.#seen;
       try {
-        const { data_version: version } = this.#version.get()!;
+        version = this.#version.get()!.data_version;
         if (version === this.#seen) return;
         changed();
         this.#seen = version;
       } catch (error) {
-        // Meşgulse bir sonraki turda yeniden bakılır. Başka bir hata süreci düşürmesin.
-        if (busy(error)) return;
-        this.#seen = this.#version.get()!.data_version;
+        // Görülmüş sayılmaz, sonraki turda yeniden denenir. Aynı hata bir kez yazılır.
+        if (busy(error) || reported === version) return;
+        reported = version as number;
         console.error('başka süreçten gelen değişiklik işlenemedi', error);
       }
     }, POLL_MS);

@@ -2,7 +2,7 @@ import { lang, t } from './i18n.ts';
 import type { Doc } from '../crdt/doc.ts';
 import { h } from './dom.ts';
 
-const PREFIX = 'beraber-surum:';
+export const VERSIONS = 'beraber-surum:';
 const LIMIT = 40;
 const EVERY_MS = 5 * 60_000;
 
@@ -30,7 +30,7 @@ export function countWords(text: string): number {
 }
 
 export function dropVersions(room: string): void {
-  localStorage.removeItem(PREFIX + room);
+  localStorage.removeItem(VERSIONS + room);
 }
 
 /** Belgenin bu tarayıcıdaki eski hâlleri. */
@@ -40,7 +40,7 @@ export class Versions {
   readonly #timer: ReturnType<typeof setInterval>;
 
   constructor(room: string, doc: Doc) {
-    this.#key = PREFIX + room;
+    this.#key = VERSIONS + room;
     this.#doc = doc;
     this.keep();
     this.#timer = setInterval(() => this.keep(), EVERY_MS);

@@ -46,6 +46,8 @@ export class Room {
   readonly #parts = new Map<Connection, { parts: Parts; timer?: ReturnType<typeof setTimeout> }>();
   /** Eksiği olan işlemler gönderenin yanında bekler, ortak belgeye girmez; bağlantıyla birlikte atılır. */
   readonly #held = new Map<Connection, Held>();
+  /** Diskten ya da başka süreçten eksikli gelenler. Kimseye ait değildir ve atılmaz. */
+  #orphans: Held = { updates: [], bytes: 0, needs: new Map() };
   readonly #people = new Map<Connection, Person | null>();
   /** Bu belgeye başka süreçlerden bağlı olanlar. */
   readonly #elsewhere = new Map<number, Person>();
@@ -91,9 +93,23 @@ export class Room {
   }
 
   /** Başka süreçte yazılıp kaydedilmiş güncellemeyi buradakilere ulaştırır. */
+  /** Yüklenen belgede eksiği olan işlemler; özetlerken bunlar da saklanır. */
+  get waiting(): Uint8Array[] | null {
+    return this.#orphans.updates.length > 0 ? this.#orphans.updates : null;
+  }
+
+  /** Belge diskten yüklendikten sonra çağrılır. */
+  restore(): void {
+    const rest = this.doc.takePending();
+    if (!rest) return;
+    this.#orphans.updates.push(rest.update);
+    for (const [agent, seq] of rest.needs) this.#orphans.needs.set(agent, Math.min(seq, this.#orphans.needs.get(agent) ?? seq));
+  }
+
   absorb(update: Uint8Array): void {
     const before = this.doc.vector();
     this.doc.apply(update);
+    this.restore();
     const accepted = this.doc.encode(before);
     if (!accepted) return;
     this.#broadcast(encodeMessage({ kind: 'update', update: accepted }));
@@ -147,7 +163,9 @@ export class Room {
     let held = this.#parts.get(connection);
     if (!held) this.#parts.set(connection, (held = { parts: new Parts() }));
     clearTimeout(held.timer);
-    if (held.parts.size + part.data.length > this.messageLimit) throw new FormatError('ileti boyut sınırını aştı');
+    if (held.parts.size + part.data.length > this.messageLimit) {
+      throw new FormatError(this.limit < Infinity ? 'belge boyut sınırını aştı' : 'ileti boyut sınırını aştı');
+    }
     const whole = held.parts.add(part);
     if (!whole) {
       held.timer = setTimeout(() => this.#refuse(connection, new FormatError('ileti yarım kaldı')), this.partTimeoutMs);
@@ -236,8 +254,10 @@ export class Room {
     for (let moved = true; moved; ) {
       moved = false;
       const vector = this.doc.vector();
+      const met = ({ needs }: Held) => [...needs].some(([agent, seq]) => (vector.get(agent) ?? 0) > seq);
+      if (met(this.#orphans)) moved = this.#adopt();
       for (const [connection, held] of this.#held) {
-        if (![...held.needs].some(([agent, seq]) => (vector.get(agent) ?? 0) > seq)) continue;
+        if (!met(held)) continue;
         this.#held.delete(connection);
         try {
           if (this.#apply(connection, held.updates)) moved = true;
@@ -246,6 +266,24 @@ export class Room {
         }
       }
     }
+  }
+
+  /** Eksiği tamamlanan sahipsiz işlemleri uygular. Diskte zaten durdukları için yeniden yazılmaz. */
+  #adopt(): boolean {
+    const { updates } = this.#orphans;
+    this.#orphans = { updates: [], bytes: 0, needs: new Map() };
+    const before = this.doc.vector();
+    for (const update of updates) {
+      try {
+        this.doc.apply(update);
+      } catch (error) {
+        console.error('bekleyen işlem uygulanamadı', error);
+      }
+      this.restore();
+    }
+    const accepted = this.doc.encode(before);
+    if (accepted) this.#broadcast(encodeMessage({ kind: 'update', update: accepted }));
+    return accepted !== null;
   }
 
   /** Yazdığı sildiğinden çok mu? Yalnızca gerçekten var olacak ya da yok olacak karakterler sayılır. */

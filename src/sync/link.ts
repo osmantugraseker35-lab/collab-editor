@@ -3,6 +3,8 @@ import { covers, type Vector } from '../crdt/update.ts';
 import { decodeMessage, encodeMessage, Parts } from './protocol.ts';
 
 const CHUNK_BYTES = 512 << 10;
+/** Bundan küçük değişiklik tek iletide gider ki sunucu boyut sınırını net toplamla ölçsün. */
+const SINGLE_BYTES = 32 << 20;
 
 export interface LinkEvents {
   /** `saved` değişmiş olabilir. */
@@ -17,6 +19,7 @@ export interface LinkEvents {
  * sekmeleri arasındaki kanal ya da sayfadaki sahte ağ olabilir. İletiler kaybolursa yeniden `open` demek yeter.
  */
 export class Link {
+  singleBytes = SINGLE_BYTES;
   readonly #doc: Doc;
   readonly #send: (bytes: Uint8Array<ArrayBuffer>) => void;
   readonly #events: LinkEvents;
@@ -131,10 +134,13 @@ export class Link {
     }
   }
 
-  /** Büyük belge tek iletiye sığdırılmaz, karşı taraf her parçayı geldikçe uygular. */
+  /** Çok büyük belge tek iletiye sığdırılmaz, karşı taraf her parçayı geldikçe uygular. */
   #answer(vector: Vector): void {
     if (!this.#writable) return;
-    for (const update of this.#doc.encodeChunks(vector, CHUNK_BYTES)) this.#send(encodeMessage({ kind: 'update', update }));
+    const whole = this.#doc.encode(vector);
+    if (!whole) return;
+    const updates = whole.length <= this.singleBytes ? [whole] : this.#doc.encodeChunks(vector, CHUNK_BYTES);
+    for (const update of updates) this.#send(encodeMessage({ kind: 'update', update }));
   }
 
   /** Yalnızca bu kopyada yazılanları gönderir, başkalarınınkini sahibi zaten gönderdi. */

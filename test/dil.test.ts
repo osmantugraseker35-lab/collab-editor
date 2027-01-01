@@ -17,7 +17,7 @@ test('sayfada ve kabukta kullanılan her anahtar sözlükte', () => {
   const html = readFileSync('index.html', 'utf8');
   const shell = readFileSync('masaustu/src/share.rs', 'utf8');
   for (const [, key] of html.matchAll(/data-text="(\w+)"/g)) expect(en).toHaveProperty(key);
-  const codes = [...shell.matchAll(/"(code-invalid|host-closed|unreachable|lost|mismatch|revoked|share-failed)\b/g)];
+  const codes = [...shell.matchAll(/"(code-invalid|host-closed|unreachable|lost|mismatch|revoked|share-failed|host-full)\b/g)];
   expect(codes.length).toBeGreaterThan(0);
   for (const [, code] of codes) expect(en).toHaveProperty(code.replace(/-(\w)/, (_, letter: string) => letter.toUpperCase()));
 });

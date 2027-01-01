@@ -142,6 +142,7 @@ export class Rooms {
       room.doc.apply(update);
       open.size += update.length;
     }
+    room.restore();
     if (updates.length === 1) open.base = open.size;
     const { documentBytes, messageBytes, partTimeoutMs, pendingBytes } = this.#options;
     if (messageBytes) room.messageLimit = messageBytes;
@@ -214,7 +215,7 @@ export class Rooms {
       const data = doc.encode();
       forgotten = doc.forgotten;
       open.base = open.size = data?.length ?? 0;
-      return { data, title: titleFrom(doc.pieces()) };
+      return { data, waiting: open.room.waiting ?? [], title: titleFrom(doc.pieces()) };
     });
     open.clean = forgotten;
     open.room.measure(open.base);

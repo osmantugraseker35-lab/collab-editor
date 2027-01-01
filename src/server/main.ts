@@ -45,7 +45,7 @@ const options = {
   tidyMs: 60_000,
   compactBytes: 256 * 2 ** 10,
   documentBytes: values.sinir === '' ? Infinity : number('sinir', 1, 1_000_000) * 2 ** 20,
-  messageBytes: number('ileti-siniri', 1, 4096) * 2 ** 20,
+  messageBytes: number('ileti-siniri', 33, 4096) * 2 ** 20,
   partTimeoutMs: number('ileti-suresi', 1, 86_400) * 1000,
   pendingBytes: number('bekleyen-siniri', 1, 4096) * 2 ** 20,
   register: open('kayit'),

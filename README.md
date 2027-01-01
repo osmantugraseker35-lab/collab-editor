@@ -51,7 +51,7 @@ This serves `http://127.0.0.1:8080`. "New document" makes a random address. "His
 | `--veri` | `VERI` | `veri` | folder for documents and accounts |
 | `--surec` | `SUREC` | `1` | number of processes on the same port |
 | `--sinir` | `SINIR` | none | size limit of one document in MB |
-| `--ileti-siniri` | `ILETI_SINIRI` | 64 | largest single message in MB; a bigger document syncs in several messages |
+| `--ileti-siniri` | `ILETI_SINIRI` | 64 | largest single message in MB, at least 33; a bigger document syncs in several messages |
 | `--ileti-suresi` | `ILETI_SURESI` | 60 | seconds to wait for the next piece of a message |
 | `--bekleyen-siniri` | `BEKLEYEN_SINIRI` | 4 | MB held per connection for changes that arrived out of order |
 | `--kayit` | `KAYIT` | `acik` | `kapali` disables sign-up from the page |
@@ -207,7 +207,7 @@ npm start
 | `--veri` | `VERI` | `veri` | belgelerin ve hesapların klasörü |
 | `--surec` | `SUREC` | `1` | aynı portta çalışan süreç sayısı |
 | `--sinir` | `SINIR` | yok | bir belgenin MB cinsinden sınırı |
-| `--ileti-siniri` | `ILETI_SINIRI` | 64 | tek iletinin MB cinsinden sınırı; büyük belge birden çok iletiyle eşitlenir |
+| `--ileti-siniri` | `ILETI_SINIRI` | 64 | tek iletinin MB cinsinden sınırı, en az 33; büyük belge birden çok iletiyle eşitlenir |
 | `--ileti-suresi` | `ILETI_SURESI` | 60 | iletinin sonraki parçası için beklenen saniye |
 | `--bekleyen-siniri` | `BEKLEYEN_SINIRI` | 4 | sırasız gelen değişiklikler için bağlantı başına MB |
 | `--kayit` | `KAYIT` | `acik` | `kapali` ise sayfadan hesap açılamaz |

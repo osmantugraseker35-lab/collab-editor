@@ -10,6 +10,7 @@ import { encodeOps } from '../src/crdt/update.ts';
 import { split } from '../src/sync/protocol.ts';
 import { startServer, type Server, type ServerOptions } from '../src/server/server.ts';
 import { Store } from '../src/server/store.ts';
+import { Database } from '../src/server/database.ts';
 import { Accounts } from '../src/server/accounts.ts';
 import { Link } from '../src/sync/link.ts';
 import { encodeMessage } from '../src/sync/protocol.ts';
@@ -686,4 +687,54 @@ test('bozuk bekleyen işlem ikinci süreci düşürmez', async () => {
   const late = new Client(second.port);
   await until(() => expect(late.doc.toString()).toBe('abq'));
   log.mockRestore();
+});
+
+test('özetleme diskteki eksiği olan işlemi silmez', async () => {
+  const store = new Store(folder);
+  const early = encodeOps([[{ kind: 'insert', agent: 9, seq: 1, text: 'b', left: null, right: null }]]);
+  await store.db.write(() => {
+    store.create(ROOM, null);
+    store.append(ROOM, early);
+  });
+  const server = await start({ compactBytes: 100, tidyMs: 60_000 });
+  const a = new Client(server.port);
+  for (let i = 0; i < 30; i++) {
+    a.doc.insert(0, 'uzun bir satır ');
+    await until(() => expect(a.link.saved).toBe(true));
+  }
+  await server.close();
+  const doc = new Doc();
+  for (const data of store.load(ROOM)) doc.apply(data);
+  doc.apply(encodeOps([[{ kind: 'insert', agent: 9, seq: 0, text: 'a', left: null, right: null }]]));
+  expect([doc.pending, doc.toString().includes('ab')]).toEqual([0, true]);
+  await store.close();
+});
+
+test('hata veren dış değişiklik görülmüş sayılmaz, yeniden denenir', async () => {
+  const path = join(folder, 'iki.db');
+  const [reader, writer] = [new Database(path, 'CREATE TABLE IF NOT EXISTS t (x)', false), new Database(path, 'CREATE TABLE IF NOT EXISTS t (x)', false)];
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  let calls = 0;
+  reader.watch(() => {
+    if (++calls === 1) throw new Error('geçici');
+  });
+  await writer.write(() => writer.sql.prepare('INSERT INTO t VALUES (1)').run());
+  await until(() => expect(calls).toBe(2));
+  log.mockRestore();
+  await reader.close();
+  await writer.close();
+});
+
+test('yetki değişikliği işlenirken hata olursa yeniden denenir', async () => {
+  const [reader, writer] = [new Store(folder), new Store(folder)];
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  let calls = 0;
+  reader.watch(() => false, () => {}, () => {
+    if (++calls === 1) throw new Error('geçici');
+  });
+  await writer.db.write(() => writer.permissionsChanged());
+  await until(() => expect(calls).toBe(2));
+  log.mockRestore();
+  await reader.close();
+  await writer.close();
 });

@@ -12,6 +12,7 @@ import { t, type Key } from './i18n.ts';
 import { FakeNetwork, type FakeCable } from './network.ts';
 import { guestRoom } from './guest.ts';
 import { DOC, LocalCopy, remember } from './storage.ts';
+import { VERSIONS } from './versions.ts';
 
 interface Bridge {
   post(message: object): void;
@@ -287,7 +288,7 @@ function shellError(reason: string): string {
   const [code, ...rest] = reason.split(': ');
   const keys: Record<string, Key> = {
     'code-invalid': 'codeInvalid', 'host-closed': 'hostClosed', unreachable: 'unreachable', lost: 'lost',
-    mismatch: 'mismatch', revoked: 'revoked', 'share-failed': 'shareFailed',
+    mismatch: 'mismatch', revoked: 'revoked', 'share-failed': 'shareFailed', 'host-full': 'hostFull',
   };
   return keys[code] ? t(keys[code], { reason: rest.join(': ') }) : reason;
 }
@@ -348,9 +349,12 @@ export async function adopt(room: string): Promise<string> {
   const start = 1 + bytes[0] * 4 + 2;
   const host = [...bytes.subarray(start, start + 32)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
   const local = await guestRoom(host, room);
-  const saved = localStorage.getItem(DOC + room);
-  if (saved !== null && localStorage.getItem(DOC + local) === null) localStorage.setItem(DOC + local, saved);
-  keep(local, code, localStorage.getItem(READER + room) === null);
+  for (const prefix of [DOC, VERSIONS]) {
+    const saved = localStorage.getItem(prefix + room);
+    if (saved !== null && localStorage.getItem(prefix + local) === null) localStorage.setItem(prefix + local, saved);
+  }
+  // Aynı belgeye yeni bir davetle girilmişse o kod ve yetki geçerlidir.
+  if (localStorage.getItem(INVITE + local) === null) keep(local, code, localStorage.getItem(READER + room) === null);
   localStorage.removeItem(INVITE + room);
   localStorage.removeItem(READER + room);
   remember(local, '');

@@ -7,7 +7,7 @@ import { h, ink, warn } from './dom.ts';
 import { difference, openEditor, type Person } from './editor.ts';
 import { EXE, hold, openShare, wireFor, type Wire as ExeWire } from './exe.ts';
 import { t, translate } from './i18n.ts';
-import { LocalCopy, remember, warnBroken } from './storage.ts';
+import { LocalCopy, remember } from './storage.ts';
 import { openVersions, Versions } from './versions.ts';
 
 const NAME = 'ad';
@@ -46,7 +46,6 @@ export async function openPage(main: HTMLElement, room: string, actions: PageAct
   } catch (error) {
     // Gizli pencerede depolama kapalı olabilir, belge yine de sunucuyla çalışır.
     console.warn('yerel kopya açılamadı', error);
-    if (error instanceof Error && error.name === 'FormatError') warnBroken();
   }
   if (start && doc.length === 0) doc.insert(0, start);
   remember(room, titleFrom(doc.pieces()));

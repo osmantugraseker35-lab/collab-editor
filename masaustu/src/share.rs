@@ -31,6 +31,8 @@ const MESSAGE_LIMIT: usize = 2 << 20;
 /// Bir adresten bir dakikada bu kadar yanlış denemeden sonrası dinlenmez.
 const FAILURES: u32 = 10;
 const STOPPED: &str = "durduruldu";
+/// Konuk yeri kalmadı.
+const FULL: &str = "dolu";
 /// Konuğun gönderdiği kabul edilmedi, sayfası bunu gösterir.
 const REJECTED: &str = "reddedildi";
 
@@ -69,6 +71,8 @@ pub struct Hub {
     emit: Emit,
     state: Arc<Mutex<State>>,
     server: Option<Server>,
+    /// Durdurulup yeniden açılınca aynı port ve sertifika kullanılır.
+    port: u16,
     certificate: Vec<u8>,
     key: Vec<u8>,
 }
@@ -88,7 +92,7 @@ fn provider() -> Arc<CryptoProvider> {
 impl Hub {
     /// Daha önce "Paylaş"a basılmış ve durdurulmamışsa dinleme kaldığı yerden sürer.
     pub fn new(vault: Arc<Vault>, emit: Emit) -> Hub {
-        let mut hub = Hub { vault, emit, state: Arc::default(), server: None, certificate: Vec::new(), key: Vec::new() };
+        let mut hub = Hub { vault, emit, state: Arc::default(), server: None, port: 0, certificate: Vec::new(), key: Vec::new() };
         let saved: Value = hub.vault.get(SAVED).and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
         let bytes = |value: &Value| value.as_str().and_then(|text| STANDARD.decode(text).ok()).unwrap_or_default();
         let grants: Vec<Grant> = saved["grants"]
@@ -103,11 +107,12 @@ impl Hub {
                 })
             })
             .collect();
+        (hub.certificate, hub.key) = (bytes(&saved["cert"]), bytes(&saved["key"]));
+        hub.port = saved["port"].as_u64().unwrap_or(0) as u16;
         if !grants.is_empty() {
-            (hub.certificate, hub.key) = (bytes(&saved["cert"]), bytes(&saved["key"]));
             hub.state.lock().unwrap().grants = grants;
             // Açılamazsa bir sonraki "Paylaş" yeniden dener.
-            let _ = hub.listen(saved["port"].as_u64().unwrap_or(0) as u16);
+            let _ = hub.listen(hub.port);
         }
         hub
     }
@@ -128,9 +133,9 @@ impl Hub {
             .iter()
             .map(|grant| json!({ "token": STANDARD.encode(grant.token), "room": grant.room, "write": grant.write }))
             .collect();
-        let saved = (!grants.is_empty()).then(|| {
-            let port = self.server.as_ref().map_or(0, |server| server.port);
-            json!({ "cert": STANDARD.encode(&self.certificate), "key": STANDARD.encode(&self.key), "port": port, "grants": grants }).to_string()
+        // Paylaşım kalmasa da sertifika durur: yeni davetle gelen konuk aynı kopyasına döner.
+        let saved = (!self.certificate.is_empty()).then(|| {
+            json!({ "cert": STANDARD.encode(&self.certificate), "key": STANDARD.encode(&self.key), "port": self.port, "grants": grants }).to_string()
         });
         let _ = self.vault.put(SAVED, saved.as_deref());
     }
@@ -144,7 +149,7 @@ impl Hub {
             self.key = made.signing_key.serialize_der();
         }
         if self.server.is_none() {
-            self.listen(0).map_err(|error| failed(&error))?;
+            self.listen(self.port).map_err(|error| failed(&error))?;
         }
         let token = {
             let mut state = self.state.lock().unwrap();
@@ -179,7 +184,6 @@ impl Hub {
         if empty && let Some(server) = self.server.take() {
             server.stop.store(true, Ordering::Relaxed);
             let _ = server.thread.join();
-            (self.certificate, self.key) = (Vec::new(), Vec::new());
         }
         self.save();
     }
@@ -244,6 +248,7 @@ impl Hub {
                 });
             }
         });
+        self.port = port;
         self.server = Some(Server { port, stop, thread });
         Ok(())
     }
@@ -311,6 +316,9 @@ fn serve(
         };
         // Konuk yerleri doluysa bu yanlış bir deneme sayılmaz.
         if !admit() {
+            drop(state);
+            let _ = socket.close(Some(CloseFrame { code: CloseCode::Again, reason: FULL.into() }));
+            let _ = socket.flush();
             return Some(());
         }
         state.peers.insert(id.to_owned(), Peer { room: grant.room.clone(), outbox: sender.clone() });
@@ -453,6 +461,7 @@ fn enter(id: &str, code: &str, state: &Mutex<State>, emit: &Emit) -> Result<(), 
     socket.send(Message::binary(token.to_vec())).map_err(|_| lost)?;
     let hello: Value = match socket.read() {
         Ok(Message::Text(text)) => serde_json::from_str(&text).map_err(|_| lost)?,
+        Ok(Message::Close(Some(frame))) if frame.reason.as_str() == FULL => return Err("host-full"),
         Ok(Message::Close(_)) => return Err("revoked"),
         _ => return Err(lost),
     };
@@ -523,6 +532,27 @@ fn parse(code: &str) -> Option<Invitation> {
     Some((addresses, rest[2..34].try_into().ok()?, rest[34..].try_into().ok()?))
 }
 
+/// Port açmayan testler.
+#[cfg(test)]
+mod offline {
+    use super::*;
+
+    #[test]
+    fn stopping_keeps_the_certificate_but_no_invitation() {
+        let folder = std::env::temp_dir().join(format!("beraber-kimlik-{}", std::process::id()));
+        let hub = || Hub::new(Arc::new(Vault::open(folder.clone()).unwrap()), Arc::new(|_| {}));
+        let mut first = hub();
+        (first.certificate, first.key, first.port) = (vec![1, 2, 3], vec![4, 5], 5000);
+        first.state.lock().unwrap().grants.push(Grant { token: [7; 16], room: "oda12345".into(), write: true });
+        first.stop("oda12345");
+        let again = hub();
+        assert_eq!((again.certificate.clone(), again.key.clone(), again.port), (vec![1, 2, 3], vec![4, 5], 5000));
+        assert!(again.state.lock().unwrap().grants.is_empty());
+        assert!(again.server.is_none());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -572,8 +602,16 @@ mod tests {
         host.stop("oda12345");
         assert_eq!(next(&at_guest, "gone")["reason"], STOPPED);
         assert!(host.server.is_none());
-        guest.join("c4".into(), code);
+        guest.join("c4".into(), code.clone());
         next(&at_guest, "fail");
+
+        // Yeniden paylaşınca sertifika aynı kalır, eski kodun anahtarı geçmez.
+        let again = host.share("oda12345", false).unwrap();
+        assert_eq!(parse(&again).unwrap().1, fingerprint);
+        assert_ne!(parse(&again).unwrap().2, token);
+        guest.join("c5".into(), code);
+        assert_eq!(next(&at_guest, "fail")["reason"], "revoked");
+        host.stop("oda12345");
     }
 
     #[test]

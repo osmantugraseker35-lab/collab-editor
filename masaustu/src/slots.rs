@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 /// Aynı anda bağlı konuk; anahtar bekleyenler için de ayrıca bu kadar yer var.
 pub const CONNECTIONS: usize = 32;
 pub const PER_ADDRESS: usize = 8;
+/// Sınırı aşan bu kadar bağlantıya yalnız neden söylenir.
+const SPARE: usize = 2;
 /// El sıkışma ve anahtarın toplam süresi.
 pub const HANDSHAKE: Duration = Duration::from_secs(10);
 
@@ -19,6 +21,8 @@ struct Slot {
     id: u64,
     ip: IpAddr,
     since: Instant,
+    /// Adres sınırını aşan bağlantı kabul edilmez.
+    over: bool,
     /// Anahtar bekleyen bağlantıyı kesmek için; konuk kabul edilince boşalır.
     pending: Option<TcpStream>,
 }
@@ -26,7 +30,8 @@ struct Slot {
 impl Slots {
     /// Yer varsa numarasını verir. Bekleyenlerin yeri dolduysa en eskisi kesilir.
     pub fn take(&mut self, ip: IpAddr, stream: TcpStream, now: Instant) -> Option<u64> {
-        if self.taken.iter().filter(|slot| slot.ip == ip).count() >= PER_ADDRESS {
+        let same = self.taken.iter().filter(|slot| slot.ip == ip).count();
+        if same >= PER_ADDRESS + SPARE {
             return None;
         }
         if self.taken.iter().filter(|slot| slot.pending.is_some()).count() >= CONNECTIONS
@@ -35,7 +40,7 @@ impl Slots {
             cut(&self.taken.remove(oldest));
         }
         self.next += 1;
-        self.taken.push(Slot { id: self.next, ip, since: now, pending: Some(stream) });
+        self.taken.push(Slot { id: self.next, ip, since: now, over: same >= PER_ADDRESS, pending: Some(stream) });
         Some(self.next)
     }
 
@@ -44,7 +49,7 @@ impl Slots {
         if self.taken.iter().filter(|slot| slot.pending.is_none()).count() >= CONNECTIONS {
             return false;
         }
-        let Some(slot) = self.taken.iter_mut().find(|slot| slot.id == id) else { return false };
+        let Some(slot) = self.taken.iter_mut().find(|slot| slot.id == id && !slot.over) else { return false };
         slot.pending = None;
         true
     }
@@ -105,9 +110,13 @@ mod tests {
             served.push(server.try_clone().unwrap());
             slots.take(ip, server, at)
         };
-        for _ in 0..PER_ADDRESS {
-            assert!(take(&mut slots, ip(1), now).is_some());
+        let mut mine = Vec::new();
+        for _ in 0..PER_ADDRESS + SPARE {
+            mine.push(take(&mut slots, ip(1), now).unwrap());
         }
+        // Fazlası el sıkışıp nedenini öğrenir ama konuk olamaz.
+        assert!(slots.admit(mine[0]));
+        assert!(!slots.admit(mine[PER_ADDRESS]));
         assert!(take(&mut slots, ip(1), now).is_none());
         for n in 0..CONNECTIONS * 2 {
             assert!(take(&mut slots, ip(2 + (n / PER_ADDRESS) as u8), now).is_some());
@@ -119,7 +128,7 @@ mod tests {
         let last = clients.len() - 1;
         assert!(!closed(&mut clients[last]));
         assert!(closed(&mut clients[last - 1]));
-        assert!(closed(&mut clients[0]));
+        assert!(closed(&mut clients[1]));
         assert!(slots.admit(guest));
     }
 }

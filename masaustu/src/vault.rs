@@ -48,6 +48,7 @@ impl Vault {
         };
         if let Some(value) = protect(&sealed, false).ok().and_then(|data| String::from_utf8(data).ok()) {
             records.known.insert(key.to_owned());
+            records.unread.remove(key);
             return Ok(Some(value));
         }
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_nanos());
@@ -148,6 +149,8 @@ fn protect(data: &[u8], seal: bool) -> io::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::fs::OpenOptionsExt;
+
     use super::*;
 
     #[test]
@@ -170,6 +173,21 @@ mod tests {
     fn aside(folder: &std::path::Path) -> Vec<Vec<u8>> {
         let files = fs::read_dir(folder).unwrap().flatten();
         files.filter(|file| file.file_name().to_string_lossy().contains(".bozuk-")).map(|file| fs::read(file.path()).unwrap()).collect()
+    }
+
+    #[test]
+    fn record_locked_at_start_is_writable_after_it_is_read() {
+        let folder = std::env::temp_dir().join(format!("beraber-kilitli-{}", std::process::id()));
+        Vault::open(folder.clone()).unwrap().put("a", Some("eski")).unwrap();
+        let vault = Vault::open(folder.clone()).unwrap();
+        let lock = fs::OpenOptions::new().read(true).share_mode(0).open(vault.path("a")).unwrap();
+        assert!(vault.all().is_empty());
+        assert!(vault.put("a", Some("yeni")).is_err());
+        drop(lock);
+        assert_eq!(vault.get("a").as_deref(), Some("eski"));
+        vault.put("a", Some("yeni")).unwrap();
+        assert_eq!(vault.get("a").as_deref(), Some("yeni"));
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

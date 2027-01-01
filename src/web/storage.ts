@@ -63,7 +63,9 @@ export async function forget(room: string): Promise<void> {
   }
   const database = await openDatabase();
   const store = database.transaction('updates', 'readwrite').objectStore('updates');
-  for (const key of await done(store.index('room').getAllKeys(room))) store.delete(key);
+  for (const name of [room, `bozuk:${room}`]) {
+    for (const key of await done(store.index('room').getAllKeys(name))) store.delete(key);
+  }
   database.close();
 }
 
@@ -122,11 +124,22 @@ export class LocalCopy {
     const stored = new Doc();
     // Geri alma yalnızca sayfa açıkken çalışır, önceki açılışta silinenlerin metni saklanmaz.
     stored.forget = true;
-    for (const { update } of rows) stored.apply(update);
+    rows.forEach(({ update }, i) => {
+      try {
+        stored.apply(update);
+      } catch {
+        // Okunamayan satır ayrı anahtara taşınır, belge kalanıyla açılır.
+        store.add({ room: `bozuk:${this.#room}`, update });
+        store.delete(keys[i]);
+        unreadable = true;
+      }
+    });
+    if (unreadable) warnBroken();
     const snapshot = stored.encode();
     if (!snapshot) return;
     // Okuma ve yazma aynı işlemde: başka bir sekmenin araya yazdığı silinmez.
-    if (rows.length > COMPACT_AFTER || stored.forgotten > 0) {
+    // Eksiği olan işlem özete girmez, o varken satırlar silinmez.
+    if (stored.pending === 0 && (rows.length > COMPACT_AFTER || stored.forgotten > 0)) {
       for (const key of keys) store.delete(key);
       store.add({ room: this.#room, update: snapshot });
     }
