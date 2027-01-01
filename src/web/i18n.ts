@@ -387,6 +387,8 @@ export function applyPage(): void {
   button.textContent = other === 'tr' ? 'Türkçe' : 'English';
   button.lang = other;
   button.addEventListener('click', () => {
+    // Açık sayfa, yeniden yüklenmeden önce kaybolacak olanı saklar.
+    dispatchEvent(new Event('dil'));
     try {
       localStorage.setItem(LANGUAGE_KEY, other);
       location.reload();

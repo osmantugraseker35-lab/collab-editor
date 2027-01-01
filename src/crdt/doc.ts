@@ -431,18 +431,23 @@ export class Doc {
     return total;
   }
 
+  /** Bu kopyanın saklanmış hâlini, kendi yazdıklarıyla birlikte, aynı kimlikli boş belgeye yükler. */
+  restore(update: Uint8Array): void {
+    this.apply(update, true);
+  }
+
   /**
    * Başka bir kopyadan gelen güncellemeyi işler. Sıra önemli değildir, aynı güncelleme iki kez gelebilir;
    * eksiği olan işlemler eksik tamamlanana kadar bekletilir.
    *
    * Bozuk veride `FormatError` fırlatır. O ana kadar işlenmiş geçerli işlemler belgede kalır.
    */
-  apply(update: Uint8Array): void {
+  apply(update: Uint8Array, own = false): void {
     const work = new Set<number>();
     for (const op of decodeOps(update)) {
       const agent = this.#index(op.agent);
       if (op.seq + sizeOf(op) <= this.#next[agent]) continue;
-      if (agent === OWN) throw new FormatError('bu kopyanın yazmadığı bir işlem onun adıyla geldi');
+      if (agent === OWN && !own) throw new FormatError('bu kopyanın yazmadığı bir işlem onun adıyla geldi');
       this.#enqueue(agent, op);
       work.add(agent);
     }

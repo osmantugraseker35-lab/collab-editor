@@ -7,6 +7,7 @@ import { t } from './i18n.ts';
 import { accountDocuments, accountName } from './account.ts';
 import { documents, forget } from './storage.ts';
 import { EXE } from './exe.ts';
+import { keepLab, SEED_AGENT, takeLab } from './labstate.ts';
 
 const PEOPLE = ['Ayşe', 'Berk', 'Ceren'];
 const START = t('labStart');
@@ -46,12 +47,14 @@ export function openLab(main: HTMLElement): () => void {
   };
   const room = new Room();
   const network = new FakeNetwork(room, refresh);
-  network.latency = 150;
+  // Dil değiştirilip sayfa yeniden yüklendiyse kaldığı yerden sürer.
+  const kept = takeLab();
+  network.latency = kept?.latency ?? 150;
   // Renkler ayrı düşsün diye kimlikler elle verilir. Ortak metni dördüncü bir yazar yazmıştır.
-  const seed = new Doc(3);
+  const seed = new Doc(SEED_AGENT);
   seed.insert(0, START);
   const base = seed.encode()!;
-  room.doc.apply(base);
+  room.doc.apply(kept?.docs?.[0] ?? base);
 
   const desks = PEOPLE.map((name, i) => openDesk(name, i));
   const status = h('p', { class: 'status', role: 'status' });
@@ -92,8 +95,17 @@ export function openLab(main: HTMLElement): () => void {
       inside,
     ),
   );
-  for (const desk of desks) desk.cable.connect();
+  if (kept) owner.value = String(kept.owner);
+  desks.forEach((desk, i) => {
+    if (kept?.connected[i] ?? true) desk.cable.connect();
+  });
   show();
+  const keep = () => keepLab([room.doc, ...desks.map(({ doc }) => doc)], {
+    connected: desks.map(({ cable }) => cable.connected),
+    latency: network.latency,
+    owner: Number(owner.value),
+  });
+  addEventListener('dil', keep);
 
   function entry(room: string, title: string): HTMLElement {
     const remove = h('button', { type: 'button', 'aria-label': t('deleteEntry', { title }), onclick: () => {
@@ -110,7 +122,8 @@ export function openLab(main: HTMLElement): () => void {
 
   function openDesk(name: string, i: number): Desk {
     const doc = new Doc(i);
-    doc.apply(base);
+    if (kept?.docs) doc.restore(kept.docs[i + 1]);
+    else doc.apply(base);
     const people = new Map<number, Person>();
     const cable = network.attach(doc, {
       presence(agent, text) {
@@ -203,6 +216,7 @@ export function openLab(main: HTMLElement): () => void {
 
   return () => {
     closed = true;
+    removeEventListener('dil', keep);
     for (const { cable, editor } of desks) {
       cable.disconnect();
       cable.link.dispose();

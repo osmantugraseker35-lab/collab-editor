@@ -1,6 +1,6 @@
 {
   "name": "beraber",
-  "version": "2.3.2",
+  "version": "2.3.3",
   "private": true,
   "description": "Offline-first collaborative text editor with a CRDT written from scratch",
   "type": "module",
